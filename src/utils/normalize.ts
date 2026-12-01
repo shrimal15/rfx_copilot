@@ -197,6 +197,32 @@ function vendorUsesPrevious(
   return /(same as last year|rest (?:same|as) (?:last|previous)|as per (?:last|previous) year|last year'?s (?:rate|price)|previous year'?s (?:rate|price)|same as (?:previous|existing) (?:contract|rates?))/i.test(text);
 }
 
+/** Look at the words right after the price in the vendor's text for an explicit unit like "per thousand". */
+function statedUnitBasisNearPrice(
+  snippet: string | null | undefined,
+  rawPriceText: string | null | undefined,
+  price: number
+): 'per 1000' | 'per 100' | null {
+  const text = String(snippet || '');
+  if (!text) return null;
+  const candidates = new Set<string>();
+  const raw = String(rawPriceText || '').match(/\d[\d,]*(?:\.\d+)?/);
+  if (raw) candidates.add(raw[0]);
+  candidates.add(price.toLocaleString('en-IN'));
+  candidates.add(price.toLocaleString('en-US'));
+  candidates.add(String(price));
+  for (const c of candidates) {
+    let idx = text.indexOf(c);
+    while (idx >= 0) {
+      const after = text.slice(idx + c.length, idx + c.length + 40).toLowerCase();
+      if (/^[\s/-]*(?:\/-)?\s*(?:per|\/|for every)\s*(?:thousand|1,?000|'000|mille)\b/.test(after)) return 'per 1000';
+      if (/^[\s/-]*(?:\/-)?\s*(?:per|\/)\s*(?:hundred|100)\b/.test(after)) return 'per 100';
+      idx = text.indexOf(c, idx + 1);
+    }
+  }
+  return null;
+}
+
 function ruleAppliesToPly(r: RateRuleReference, ply: string | null): boolean {
   if (!ply) return false;
   const m = String(r.appliesTo || '').match(/(\d)\s*-?\s*ply/i);
@@ -712,8 +738,17 @@ export function normalizeAll(input: NormalizeInput): NormalizationResult {
           cell.reviewReasons.push(`Price could not be read: "${primary.rawPriceText}"`);
         } else {
           let v = price;
-          cell.steps.push(`Quoted: ${primary.rawPriceText} (${primary.rawUnitBasis}, ${primary.rawCurrency || 'INR'})`);
-          switch (primary.rawUnitBasis) {
+          // If extraction labelled the unit "per piece" but the vendor's own words right after the price say
+          // "per thousand" / "per 100", trust the vendor's words (deterministic text check, shown in the steps).
+          let basis = primary.rawUnitBasis;
+          const statedBasis = statedUnitBasisNearPrice(primary.sourceSnippet, primary.rawPriceText, price);
+          if (statedBasis && statedBasis !== basis && (basis === 'per piece' || basis === 'per set' || basis === 'other')) {
+            cell.steps.push(`Unit corrected from "${basis}" to "${statedBasis}" — the vendor's text says so next to the price`);
+            cell.flags.push('Unit read from vendor text');
+            basis = statedBasis;
+          }
+          cell.steps.push(`Quoted: ${primary.rawPriceText} (${basis}, ${primary.rawCurrency || 'INR'})`);
+          switch (basis) {
             case 'per 100':
               v = v / 100;
               cell.steps.push(`÷ 100 (rate per 100) = ${fmt(v)}`);
