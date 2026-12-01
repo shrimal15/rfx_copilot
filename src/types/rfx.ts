@@ -382,11 +382,14 @@ export interface FxRateSetting {
   rateToInr: number;
   asOfDate: string;
   source: string;
+  /** true once the buyer has saved this rate in Settings (overrides vendor-stated rates) */
+  buyerSet?: boolean;
 }
 
 export interface FreightAssumptionSetting {
   vendorId: string;
-  basis: FreightBasis;
+  /** 'from_vendor' = no override, use the vendor's own freight terms */
+  basis: FreightBasis | 'from_vendor';
   value: number;
   note: string;
 }

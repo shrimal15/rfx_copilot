@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import type {
   FreightAssumptionSetting,
-  FreightBasis,
   FxRateSetting,
   SettingsDoc,
   VendorDoc,
+  VendorTermsDoc,
 } from '../types/rfx';
 import { formatInr } from '../utils/formatters';
 import {
@@ -17,28 +17,35 @@ interface SettingsPageProps {
   ownerUid: string;
   settings: SettingsDoc | null;
   vendors: VendorDoc[];
+  vendorTerms?: VendorTermsDoc[];
+  /** Extra section rendered above "Reset demo data" (e.g. the accuracy check) */
+  accuracySlot?: ReactNode;
 }
 
-const DEFAULT_FX: FxRateSetting[] = [
-  {
-    currency: 'USD',
-    rateToInr: 84.5,
-    asOfDate: new Date().toISOString().slice(0, 10),
-    source: 'RBI reference rate',
-  },
-];
+/** Older builds saved a default "included / 0" freight row per vendor; treat those as "use vendor terms". */
+function migrateFreightRow(fa: FreightAssumptionSetting): FreightAssumptionSetting {
+  if (fa.basis === 'included' && !fa.value && !fa.note) {
+    return { ...fa, basis: 'from_vendor' };
+  }
+  return fa;
+}
+
+// No default rate: until the buyer saves one, the vendor's own stated (indicative) rate is used.
+const DEFAULT_FX: FxRateSetting[] = [];
 
 export function SettingsPage({
   ownerUid,
   settings,
   vendors,
+  vendorTerms = [],
+  accuracySlot,
 }: SettingsPageProps) {
   const [fxRates, setFxRates] = useState<FxRateSetting[]>(
     settings?.fxRates?.length ? settings.fxRates : DEFAULT_FX
   );
   const [freightAssumptions, setFreightAssumptions] = useState<
     FreightAssumptionSetting[]
-  >(settings?.freightAssumptions || []);
+  >((settings?.freightAssumptions || []).map(migrateFreightRow));
 
   const [saving, setSaving] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -51,7 +58,7 @@ export function SettingsPage({
   useEffect(() => {
     if (settings) {
       setFxRates(settings.fxRates.length ? settings.fxRates : DEFAULT_FX);
-      setFreightAssumptions(settings.freightAssumptions || []);
+      setFreightAssumptions((settings.freightAssumptions || []).map(migrateFreightRow));
     }
   }, [settings]);
 
@@ -65,7 +72,7 @@ export function SettingsPage({
         if (!byVendor.has(v.vendorId)) {
           byVendor.set(v.vendorId, {
             vendorId: v.vendorId,
-            basis: 'included',
+            basis: 'from_vendor',
             value: 0,
             note: '',
           });
@@ -80,10 +87,12 @@ export function SettingsPage({
     setSaving(true);
     setBanner(null);
     try {
-      await saveWorkspaceSettings(ownerUid, fxRates, freightAssumptions);
+      const buyerRates = fxRates.map((r) => ({ ...r, buyerSet: true }));
+      await saveWorkspaceSettings(ownerUid, buyerRates, freightAssumptions);
+      setFxRates(buyerRates);
       setBanner({
         type: 'success',
-        text: 'Settings saved to Firestore.',
+        text: 'Settings saved. All prices, landed costs and awards have been recalculated.',
       });
     } catch (err) {
       setBanner({
@@ -158,8 +167,20 @@ export function SettingsPage({
               Foreign Exchange Rates (to INR)
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Used when normalizing non-INR vendor quotes into landed INR per UOM.
+              A saved rate here overrides the vendor's indicative rate for every non-INR quote. Leave empty to use each vendor's stated rate.
             </p>
+            {vendorTerms.some((t) => t.fxRateUsed?.rate) && (
+              <p className="text-[11px] text-slate-600 mt-1.5">
+                Vendor-stated rates:{' '}
+                {vendorTerms
+                  .filter((t) => t.fxRateUsed?.rate)
+                  .map((t) => {
+                    const vName = vendors.find((v) => v.vendorId === t.vendorId)?.name || t.vendorId;
+                    return `${vName}: ₹${t.fxRateUsed?.rate}${t.fxRateUsed?.date ? ` (${t.fxRateUsed.date})` : ''}`;
+                  })
+                  .join(' · ')}
+              </p>
+            )}
           </div>
           <button
             type="button"
@@ -167,8 +188,8 @@ export function SettingsPage({
               setFxRates((prev) => [
                 ...prev,
                 {
-                  currency: 'EUR',
-                  rateToInr: 90.0,
+                  currency: 'USD',
+                  rateToInr: 88.2,
                   asOfDate: new Date().toISOString().slice(0, 10),
                   source: 'Manual entry',
                 },
@@ -233,6 +254,11 @@ export function SettingsPage({
                       <span className="font-mono text-slate-500 tabular-nums">
                         ({formatInr(fx.rateToInr)})
                       </span>
+                      {!fx.buyerSet && (
+                        <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 rounded whitespace-nowrap">
+                          Not applied — save to apply
+                        </span>
+                      )}
                     </div>
                   </td>
                   <td className="px-3 py-2">
@@ -289,7 +315,7 @@ export function SettingsPage({
             Vendor Freight Assumptions
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Buyer-editable freight overrides applied when calculating landed INR costs.
+            Leave as "Use vendor's terms" unless you want to override. Set an assumption for vendors who quote freight "at actuals" so their landed cost can be compared.
           </p>
         </div>
 
@@ -330,7 +356,7 @@ export function SettingsPage({
                                 i === idx
                                   ? {
                                       ...item,
-                                      basis: e.target.value as FreightBasis,
+                                      basis: e.target.value as FreightAssumptionSetting['basis'],
                                     }
                                   : item
                               )
@@ -338,6 +364,7 @@ export function SettingsPage({
                           }
                           className="px-2 py-1 border border-slate-300 rounded bg-white"
                         >
+                          <option value="from_vendor">Use vendor's terms</option>
                           <option value="included">Included in price</option>
                           <option value="per_kg">INR per kg</option>
                           <option value="percent_estimate">
@@ -352,6 +379,7 @@ export function SettingsPage({
                         <input
                           type="number"
                           step="0.01"
+                          disabled={fa.basis !== 'per_kg' && fa.basis !== 'percent_estimate'}
                           value={fa.value}
                           onChange={(e) =>
                             setFreightAssumptions((prev) =>
@@ -362,7 +390,7 @@ export function SettingsPage({
                               )
                             )
                           }
-                          className="w-24 px-2 py-1 font-mono tabular-nums border border-slate-300 rounded"
+                          className="w-24 px-2 py-1 font-mono tabular-nums border border-slate-300 rounded disabled:bg-slate-50 disabled:text-slate-400"
                         />
                       </td>
                       <td className="px-3 py-2">
@@ -388,6 +416,8 @@ export function SettingsPage({
           </div>
         )}
       </section>
+
+      {accuracySlot}
 
       {/* Reset Demo Data */}
       <section className="bg-white border border-red-200 rounded-md p-4">

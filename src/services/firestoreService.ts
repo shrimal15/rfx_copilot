@@ -1387,3 +1387,101 @@ export function subscribeWorkspace(
     unsubs.forEach((u) => u());
   };
 }
+
+// ---------------------------------------------------------------------------
+// Buyer review actions on a quote value (Review Queue / Comparison side panel)
+// ---------------------------------------------------------------------------
+
+export type QuoteReviewAction = 'confirm' | 'override' | 'unusable' | 'reset';
+
+export async function applyQuoteReviewAction(params: {
+  ownerUid: string;
+  quoteValue: QuoteValueDoc;
+  action: QuoteReviewAction;
+  /** Required for 'override': final INR per RFx UoM, excl. GST and freight */
+  overrideValue?: number | null;
+  note?: string | null;
+  vendorName?: string;
+  /** What the system had calculated before the action (for the audit trail) */
+  calculatedValue?: number | null;
+}): Promise<void> {
+  const { ownerUid, quoteValue, action, overrideValue, note, vendorName, calculatedValue } = params;
+  const ref = doc(db, 'quoteValues', quoteValue.quoteValueId);
+
+  let update: Partial<QuoteValueDoc> & { updatedAt: unknown };
+  if (action === 'confirm') {
+    update = {
+      buyerConfirmed: true,
+      buyerNote: note ?? quoteValue.buyerNote ?? null,
+      updatedAt: serverTimestamp(),
+    };
+  } else if (action === 'override') {
+    if (overrideValue === null || overrideValue === undefined || !Number.isFinite(overrideValue)) {
+      throw new Error('Enter a valid override value.');
+    }
+    if (!note || !note.trim()) {
+      throw new Error('A note is required when overriding a value.');
+    }
+    update = {
+      buyerConfirmed: true,
+      buyerOverrideValue: overrideValue,
+      buyerNote: note.trim(),
+      updatedAt: serverTimestamp(),
+    };
+  } else if (action === 'unusable') {
+    update = {
+      status: 'failed',
+      buyerConfirmed: false,
+      buyerOverrideValue: null,
+      buyerNote: `Unusable: ${note?.trim() || 'marked by buyer'}`,
+      updatedAt: serverTimestamp(),
+    };
+  } else {
+    // reset: undo buyer decisions, restore extraction status
+    const restored: QuoteValueDoc['status'] =
+      quoteValue.status === 'failed'
+        ? quoteValue.ruleReference
+          ? 'pending_rule'
+          : quoteValue.rawPrice === null
+            ? 'not_quoted'
+            : 'needs_review'
+        : quoteValue.status;
+    update = {
+      status: restored,
+      buyerConfirmed: false,
+      buyerOverrideValue: null,
+      buyerNote: null,
+      updatedAt: serverTimestamp(),
+    };
+  }
+
+  try {
+    await updateDoc(ref, update);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `quoteValues/${quoteValue.quoteValueId}`);
+  }
+
+  const lineLabel = quoteValue.rfxLine !== null ? `line ${quoteValue.rfxLine}` : 'unmatched item';
+  await appendAuditLog({
+    ownerUid,
+    actor: 'buyer',
+    action: `REVIEW_${action.toUpperCase()}`,
+    entityType: 'quoteValue',
+    entityId: quoteValue.quoteValueId,
+    before: {
+      status: quoteValue.status,
+      buyerConfirmed: quoteValue.buyerConfirmed,
+      buyerOverrideValue: quoteValue.buyerOverrideValue,
+      calculatedValue: calculatedValue ?? null,
+    },
+    after: update.updatedAt ? { ...update, updatedAt: undefined } : update,
+    note:
+      action === 'confirm'
+        ? `Buyer confirmed ${vendorName || quoteValue.vendorId} ${lineLabel}${calculatedValue != null ? ` at ₹${calculatedValue.toFixed(2)}` : ''}${note ? ` — "${note}"` : ''}.`
+        : action === 'override'
+          ? `Buyer overrode ${vendorName || quoteValue.vendorId} ${lineLabel}: ₹${calculatedValue != null ? calculatedValue.toFixed(2) : '—'} → ₹${Number(overrideValue).toFixed(2)} — "${note}".`
+          : action === 'unusable'
+            ? `Buyer marked ${vendorName || quoteValue.vendorId} ${lineLabel} unusable${note ? ` — "${note}"` : ''}.`
+            : `Buyer reset review decision on ${vendorName || quoteValue.vendorId} ${lineLabel}.`,
+  });
+}

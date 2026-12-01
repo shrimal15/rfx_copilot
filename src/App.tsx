@@ -39,6 +39,10 @@ import { AuditLogPage } from './components/AuditLogPage';
 import { ComparisonPage } from './components/ComparisonPage';
 import { SettingsPage } from './components/SettingsPage';
 import { ComingNextPage } from './components/ComingNextPage';
+import { ReviewQueuePage, buildReviewQueue } from './components/ReviewQueuePage';
+import { AccuracyCheck } from './components/AccuracyCheck';
+import { normalizeAll, type HistoricalContractInput } from './utils/normalize';
+import { extractContractItemRows } from './utils/parsers';
 
 const NAV_ITEMS: Array<{
   id: NavSection;
@@ -50,13 +54,8 @@ const NAV_ITEMS: Array<{
   { id: 'historical_data', label: 'Historical Data', icon: Database },
   { id: 'outbox', label: 'Outbox', icon: Send },
   { id: 'inbox', label: 'Inbox', icon: Inbox },
-  {
-    id: 'review_queue',
-    label: 'Review Queue',
-    icon: CheckSquare,
-    comingNext: true,
-  },
-  { id: 'comparison', label: 'Comparison', icon: BarChart3, comingNext: true },
+  { id: 'review_queue', label: 'Review Queue', icon: CheckSquare },
+  { id: 'comparison', label: 'Comparison', icon: BarChart3 },
   { id: 'analyst', label: 'Analyst', icon: Sparkles, comingNext: true },
   { id: 'audit_log', label: 'Audit Log', icon: History },
 ];
@@ -106,6 +105,52 @@ function WorkspaceShell() {
 
   const activeRfx = useMemo(() => rfxList[0] ?? null, [rfxList]);
 
+  // Last year's contract, in the shape the normalization engine needs
+  const historicalInput = useMemo<HistoricalContractInput | null>(() => {
+    if (historicalContract.length === 0) return null;
+    const termsEntry = historicalContract.find((e) => e.recordType === 'terms');
+    const rowEntries = historicalContract.filter((e) => e.recordType === 'row');
+    let items: HistoricalContractInput['items'] = [];
+    try {
+      items = extractContractItemRows(rowEntries).map((r) => ({
+        itemCode: r.itemCode,
+        description: r.description,
+        ply: r.ply,
+        specWeight: r.specWeight,
+        pricingBasis: r.pricingBasis,
+        perPieceRate: r.perPieceRate,
+      }));
+    } catch (e) {
+      console.error('Could not read historical contract rows', e);
+    }
+    const files = Array.from(new Set(historicalContract.map((e) => e.fileName))).join(' ');
+    return {
+      terms: termsEntry?.terms ?? null,
+      items,
+      sourceText: `${files} ${termsEntry?.rawText ?? ''}`.slice(0, 20000),
+    };
+  }, [historicalContract]);
+
+  // Deterministic normalization: recomputed live whenever data, buyer decisions or settings change
+  const normalization = useMemo(
+    () =>
+      normalizeAll({
+        rfx: activeRfx,
+        vendors,
+        responses,
+        quoteValues,
+        vendorTerms,
+        questionnaireAnswers,
+        settings,
+        historical: historicalInput,
+      }),
+    [activeRfx, vendors, responses, quoteValues, vendorTerms, questionnaireAnswers, settings, historicalInput]
+  );
+  const reviewCount = useMemo(
+    () => buildReviewQueue(normalization).filter((q) => q.cell.status === 'needs_review').length,
+    [normalization]
+  );
+
   const deadlineStatus = useMemo(() => {
     if (!activeRfx) return null;
     return computeDeadlineStatus(activeRfx.deadline, nowMs);
@@ -141,6 +186,11 @@ function WorkspaceShell() {
                     <Icon className="w-4 h-4 shrink-0" />
                     <span>{item.label}</span>
                   </span>
+                  {item.id === 'review_queue' && reviewCount > 0 && (
+                    <span className="px-1.5 py-px font-mono text-[10px] font-semibold text-amber-800 bg-amber-100 rounded tabular-nums">
+                      {reviewCount}
+                    </span>
+                  )}
                   {item.id === 'inbox' && responses.length > 0 && (
                     <span className="font-mono text-[11px] text-slate-500 tabular-nums">
                       {responses.length}
@@ -235,7 +285,7 @@ function WorkspaceShell() {
         </header>
 
         {/* Page Viewport */}
-        <main className="flex-1 p-6 max-w-[1320px] w-full">
+        <main className={`flex-1 p-6 w-full ${activeNav === 'comparison' || activeNav === 'review_queue' ? 'max-w-none' : 'max-w-[1320px]'}`}>
           {activeNav === 'rfx' && (
             <RfxPage
               ownerUid={DEMO_WORKSPACE_ID}
@@ -273,19 +323,23 @@ function WorkspaceShell() {
           )}
 
           {activeNav === 'review_queue' && (
-            <ComingNextPage
-              title="Review Queue"
-              description="Coming next — AI-extracted line item prices, unit conversions, spec deviations, and low-confidence fields requiring buyer verification will appear here."
+            <ReviewQueuePage
+              ownerUid={DEMO_WORKSPACE_ID}
+              rfx={activeRfx}
+              normalization={normalization}
+              attachments={attachments}
+              quoteValues={quoteValues}
             />
           )}
 
           {activeNav === 'comparison' && (
             <ComparisonPage
+              ownerUid={DEMO_WORKSPACE_ID}
               rfx={activeRfx}
-              vendors={vendors}
-              responses={responses}
-              vendorTerms={vendorTerms}
+              normalization={normalization}
               questionnaireAnswers={questionnaireAnswers}
+              documents={documents}
+              attachments={attachments}
             />
           )}
 
@@ -303,6 +357,8 @@ function WorkspaceShell() {
               ownerUid={DEMO_WORKSPACE_ID}
               settings={settings}
               vendors={vendors}
+              vendorTerms={vendorTerms}
+              accuracySlot={<AccuracyCheck normalization={normalization} />}
             />
           )}
         </main>
