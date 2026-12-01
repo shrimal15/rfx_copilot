@@ -1,0 +1,310 @@
+{
+  "entities": {
+    "Rfx": {
+      "title": "Rfx",
+      "description": "RFx procurement event header, terms, questionnaire, line items, and invited vendors.",
+      "type": "object",
+      "properties": {
+        "rfxId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "buyer": { "type": "object" },
+        "category": { "type": "string", "maxLength": 200 },
+        "scope": { "type": "string", "maxLength": 4000 },
+        "issuedDate": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "deadline": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "contractPeriod": { "type": "string", "maxLength": 128 },
+        "terms": { "type": "object" },
+        "questionnaire": { "type": "array" },
+        "lineItems": { "type": "array" },
+        "invitedVendors": { "type": "array" },
+        "ownerUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["rfxId", "buyer", "category", "deadline", "terms", "questionnaire", "lineItems", "invitedVendors", "ownerUid"]
+    },
+    "Vendor": {
+      "title": "Vendor",
+      "description": "Invited vendor participating in an RFx.",
+      "type": "object",
+      "properties": {
+        "vendorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rfxId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "city": { "type": "string", "maxLength": 120 },
+        "contactEmail": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["Invited", "Awaiting response", "Received", "Processed"] },
+        "ownerUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["vendorId", "rfxId", "name", "status", "ownerUid"]
+    },
+    "Response": {
+      "title": "Response",
+      "description": "Vendor email response logged into the inbox.",
+      "type": "object",
+      "properties": {
+        "responseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rfxId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "vendorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fromAddress": { "type": "string", "maxLength": 320 },
+        "subject": { "type": "string", "maxLength": 500 },
+        "receivedAt": { "type": "string", "maxLength": 64 },
+        "isLate": { "type": "boolean" },
+        "emailBody": { "type": "string", "maxLength": 200000 },
+        "attachmentIds": { "type": "array" },
+        "status": { "type": "string", "enum": ["Received", "Processing", "Processed", "Failed"] },
+        "processingError": { "type": "string", "maxLength": 2000 },
+        "filesDone": { "type": "number" },
+        "filesTotal": { "type": "number" },
+        "currentFile": { "type": "string", "maxLength": 300 },
+        "fileProgress": { "type": "array" },
+        "ownerUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["responseId", "rfxId", "vendorId", "fromAddress", "subject", "receivedAt", "isLate", "emailBody", "attachmentIds", "status", "ownerUid"]
+    },
+    "Attachment": {
+      "title": "Attachment",
+      "description": "Uploaded attachment stored as base64 (max 700 KB binary).",
+      "type": "object",
+      "properties": {
+        "attachmentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "responseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rfxId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "vendorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "mimeType": { "type": "string", "maxLength": 160 },
+        "sizeBytes": { "type": "number" },
+        "kind": { "type": "string", "enum": ["excel", "pdf", "word", "image", "text", "other"] },
+        "dataBase64": { "type": "string", "maxLength": 980000 },
+        "ownerUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["attachmentId", "responseId", "rfxId", "vendorId", "fileName", "mimeType", "sizeBytes", "kind", "dataBase64", "ownerUid"]
+    },
+    "QuoteValue": {
+      "title": "QuoteValue",
+      "description": "Extracted and normalized price line item from a vendor quotation.",
+      "type": "object",
+      "properties": {
+        "quoteValueId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rfxId": { "type": "string", "maxLength": 128 },
+        "vendorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "responseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "attachmentId": { "type": "string", "maxLength": 128 },
+        "rfxLine": { "type": "number" },
+        "vendorItemText": { "type": "string", "maxLength": 1000 },
+        "vendorSerialNo": { "type": "string", "maxLength": 120 },
+        "vendorSize": { "type": "string", "maxLength": 200 },
+        "sizeUnit": { "type": "string", "enum": ["mm", "cm", "inch", "unknown"] },
+        "rawPrice": { "type": "number" },
+        "rawPriceText": { "type": "string", "maxLength": 200 },
+        "rawUnitBasis": { "type": "string", "enum": ["per piece", "per 100", "per 1000", "per kg", "per roll", "per set", "per pair", "other"] },
+        "rawCurrency": { "type": "string", "maxLength": 16 },
+        "gstIncluded": { "type": "boolean" },
+        "priceTiers": { "type": "array" },
+        "isRevision": { "type": "boolean" },
+        "isSuperseded": { "type": "boolean" },
+        "supersedesNote": { "type": "string", "maxLength": 500 },
+        "visualIssues": { "type": "string", "maxLength": 500 },
+        "offeredSpec": { "type": "string", "maxLength": 500 },
+        "ruleReference": { "type": "object" },
+        "sourceSnippet": { "type": "string", "maxLength": 2000 },
+        "sourceLocation": { "type": "string", "maxLength": 300 },
+        "extractionConfidence": { "type": "string", "enum": ["high", "medium", "low"] },
+        "extractionReason": { "type": "string", "maxLength": 1000 },
+        "matchConfidence": { "type": "string", "enum": ["high", "medium", "low"] },
+        "matchReason": { "type": "string", "maxLength": 1000 },
+        "normalizedInrPerUom": { "type": "number" },
+        "freightInrPerUom": { "type": "number" },
+        "landedInrPerUom": { "type": "number" },
+        "conversionSteps": { "type": "array" },
+        "status": { "type": "string", "enum": ["extracted", "pending_rule", "confirmed", "needs_review", "inferred", "converted", "not_quoted", "failed"] },
+        "flags": { "type": "array" },
+        "buyerConfirmed": { "type": "boolean" },
+        "buyerOverrideValue": { "type": "number" },
+        "buyerNote": { "type": "string", "maxLength": 2000 },
+        "ownerUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["quoteValueId", "vendorId", "responseId", "status", "buyerConfirmed", "ownerUid"]
+    },
+    "VendorTerms": {
+      "title": "VendorTerms",
+      "description": "Commercial terms, freight, discounts, and missing attachments per vendor.",
+      "type": "object",
+      "properties": {
+        "vendorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rfxId": { "type": "string", "maxLength": 128 },
+        "currency": { "type": "object" },
+        "fxRateUsed": { "type": "object" },
+        "discounts": { "type": "array" },
+        "freight": { "type": "object" },
+        "gstBasis": { "type": "object" },
+        "paymentTerms": { "type": "object" },
+        "validityUntil": { "type": "object" },
+        "moq": { "type": "object" },
+        "leadTime": { "type": "object" },
+        "quotationDate": { "type": "object" },
+        "oneTimeCharges": { "type": "array" },
+        "priceVariationClause": { "type": "object" },
+        "specDeviations": { "type": "array" },
+        "missingAttachments": { "type": "array" },
+        "rateRules": { "type": "array" },
+        "questionnaireGate": { "type": "object" },
+        "otherNotes": { "type": "object" },
+        "ownerUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["vendorId", "missingAttachments", "ownerUid"]
+    },
+    "QuestionnaireAnswer": {
+      "title": "QuestionnaireAnswer",
+      "description": "Vendor answers to RFx compliance and scored questionnaire items.",
+      "type": "object",
+      "properties": {
+        "answerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rfxId": { "type": "string", "maxLength": 128 },
+        "vendorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "responseId": { "type": "string", "maxLength": 128 },
+        "vendorName": { "type": "string", "maxLength": 200 },
+        "submittedDate": { "type": "string", "maxLength": 64 },
+        "fileName": { "type": "string", "maxLength": 255 },
+        "importedAt": { "type": "string", "format": "date-time" },
+        "questionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "answerText": { "type": "string", "maxLength": 5000 },
+        "normalizedValue": { "type": "string", "maxLength": 500 },
+        "source": { "type": "string", "enum": ["this response", "previous year's records", "certificate", "not provided"] },
+        "sourceSnippet": { "type": "string", "maxLength": 2000 },
+        "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
+        "result": { "type": "string", "enum": ["pass", "fail", "warning", "unverified", "n/a"] },
+        "reason": { "type": "string", "maxLength": 2000 },
+        "ownerUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["answerId", "vendorId", "questionId", "source", "result", "ownerUid"]
+    },
+    "DocumentRecord": {
+      "title": "DocumentRecord",
+      "description": "Certificates and test reports extracted from vendor attachments.",
+      "type": "object",
+      "properties": {
+        "documentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rfxId": { "type": "string", "maxLength": 128 },
+        "vendorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "responseId": { "type": "string", "maxLength": 128 },
+        "attachmentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "docType": { "type": "string", "enum": ["ISO 9001", "FSC", "test report", "GST", "other"] },
+        "companyName": { "type": "string", "maxLength": 300 },
+        "certificateNo": { "type": "string", "maxLength": 200 },
+        "standard": { "type": "string", "maxLength": 200 },
+        "validUntil": { "type": "string", "maxLength": 64 },
+        "isValidOnAwardDate": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "ownerUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["documentId", "vendorId", "attachmentId", "docType", "isValidOnAwardDate", "ownerUid"]
+    },
+    "HistoricalContractEntry": {
+      "title": "HistoricalContractEntry",
+      "description": "Historical rate contract rows and detected contract-level commercial terms.",
+      "type": "object",
+      "properties": {
+        "entryId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recordType": { "type": "string", "enum": ["terms", "row"] },
+        "fileName": { "type": "string", "maxLength": 255 },
+        "sheetName": { "type": "string", "maxLength": 120 },
+        "rowIndex": { "type": "number" },
+        "rowData": { "type": "object" },
+        "rawText": { "type": "string", "maxLength": 150000 },
+        "terms": { "type": "object" },
+        "ownerUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entryId", "recordType", "fileName", "ownerUid"]
+    },
+    "Settings": {
+      "title": "Settings",
+      "description": "Buyer workspace FX rates and freight assumptions.",
+      "type": "object",
+      "properties": {
+        "fxRates": { "type": "array" },
+        "freightAssumptions": { "type": "array" },
+        "ownerUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fxRates", "freightAssumptions", "ownerUid"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable audit trail entry for system and buyer actions.",
+      "type": "object",
+      "properties": {
+        "auditId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "timestamp": { "type": "string", "maxLength": 64 },
+        "actor": { "type": "string", "enum": ["system", "buyer"] },
+        "action": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "entityType": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "before": { "type": "string", "maxLength": 20000 },
+        "after": { "type": "string", "maxLength": 20000 },
+        "note": { "type": "string", "maxLength": 2000 },
+        "ownerUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["auditId", "timestamp", "actor", "action", "entityType", "entityId", "ownerUid"]
+    }
+  },
+  "firestore": {
+    "/rfx/{rfxDocId}": {
+      "schema": { "$ref": "#/entities/Rfx" },
+      "description": "RFx master documents."
+    },
+    "/vendors/{vendorDocId}": {
+      "schema": { "$ref": "#/entities/Vendor" },
+      "description": "Invited vendor records."
+    },
+    "/responses/{responseDocId}": {
+      "schema": { "$ref": "#/entities/Response" },
+      "description": "Vendor email responses."
+    },
+    "/attachments/{attachmentDocId}": {
+      "schema": { "$ref": "#/entities/Attachment" },
+      "description": "Vendor email attachments (base64, max 700 KB)."
+    },
+    "/quoteValues/{quoteValueDocId}": {
+      "schema": { "$ref": "#/entities/QuoteValue" },
+      "description": "Extracted quote prices per line item."
+    },
+    "/vendorTerms/{vendorTermsDocId}": {
+      "schema": { "$ref": "#/entities/VendorTerms" },
+      "description": "Extracted commercial terms and missing attachments per vendor."
+    },
+    "/questionnaireAnswers/{answerDocId}": {
+      "schema": { "$ref": "#/entities/QuestionnaireAnswer" },
+      "description": "Vendor questionnaire responses (current or historical)."
+    },
+    "/documents/{documentDocId}": {
+      "schema": { "$ref": "#/entities/DocumentRecord" },
+      "description": "Certificates and test reports."
+    },
+    "/historicalContract/{entryDocId}": {
+      "schema": { "$ref": "#/entities/HistoricalContractEntry" },
+      "description": "Historical rate contract rows and terms."
+    },
+    "/settings/{settingsDocId}": {
+      "schema": { "$ref": "#/entities/Settings" },
+      "description": "Workspace FX rates and freight assumptions."
+    },
+    "/auditLog/{auditDocId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Audit log entries."
+    }
+  }
+}

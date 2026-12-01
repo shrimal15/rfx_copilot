@@ -1,0 +1,6 @@
+{
+  "name": "RFx Copilot",
+  "description": "Enterprise procurement workspace for importing RFx tenders, tracking vendor email responses, and inspecting multi-format quotations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

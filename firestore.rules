@@ -1,0 +1,57 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Single-user demo mode: allow read and write across demo collections without authentication
+    match /test/{docId} {
+      allow read, write: if request.time != null;
+    }
+
+    match /rfx/{rfxDocId} {
+      allow read, write: if request.time != null;
+    }
+
+    match /vendors/{vendorDocId} {
+      allow read, write: if request.time != null;
+    }
+
+    match /responses/{responseDocId} {
+      allow read, write: if request.time != null;
+    }
+
+    match /attachments/{attachmentDocId} {
+      allow read, write: if request.time != null;
+
+      match /chunks/{chunkId} {
+        allow read, write: if request.time != null;
+      }
+    }
+
+    match /quoteValues/{quoteValueDocId} {
+      allow read, write: if request.time != null;
+    }
+
+    match /vendorTerms/{vendorTermsDocId} {
+      allow read, write: if request.time != null;
+    }
+
+    match /questionnaireAnswers/{answerDocId} {
+      allow read, write: if request.time != null;
+    }
+
+    match /documents/{documentDocId} {
+      allow read, write: if request.time != null;
+    }
+
+    match /historicalContract/{entryDocId} {
+      allow read, write: if request.time != null;
+    }
+
+    match /settings/{settingsDocId} {
+      allow read, write: if request.time != null;
+    }
+
+    match /auditLog/{auditDocId} {
+      allow read, write: if request.time != null;
+    }
+  }
+}
