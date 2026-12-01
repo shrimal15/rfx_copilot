@@ -484,7 +484,14 @@ function runOp(
         op: op.op,
         label: op.label,
         params: p,
-        summary: Object.fromEntries(vs.map((v) => [`gate_${short(v.name)}`, v.gate?.status ?? (v.hasResponse ? 'UNVERIFIED' : 'NO RESPONSE')])),
+        summary: {
+          vendors_passing_cleanly: vs.filter((v) => v.gate?.status === 'PASS').length,
+          vendors_passing_with_warnings: vs.filter((v) => v.gate?.status === 'PASS WITH WARNINGS').length,
+          vendors_failing: vs.filter((v) => v.gate?.status === 'FAIL').length,
+          vendors_unverified: vs.filter((v) => v.hasResponse && (!v.gate || v.gate.status === 'UNVERIFIED')).length,
+          eligible_for_award: vs.filter((v) => isQualityCleared(v)).map((v) => v.name).join(', ') || 'none',
+          ...Object.fromEntries(vs.map((v) => [`gate_${short(v.name)}`, v.gate?.status ?? (v.hasResponse ? 'UNVERIFIED' : 'NO RESPONSE')])),
+        },
         table: {
           columns: ['Vendor', 'Quality gate', 'Gate reasons', 'Lines priced', 'Annual landed ₹ (priced lines)', 'Values needing review', 'Key flags'],
           rows: vs.map((v) => [

@@ -52,6 +52,8 @@ interface ChatMessage {
   chart?: AnalystChartData | null;
   models?: string[];
   error?: string;
+  startedAt?: number;
+  timings?: { plan?: number; calc?: number; write?: number };
 }
 
 const SUGGESTED = [
@@ -236,7 +238,8 @@ export function AnalystPage({ rfx, normalization, normalizeInput, vendorTerms, q
     const history = messages
       .filter((m) => m.status !== 'error')
       .map((m) => ({ role: m.role, text: m.role === 'assistant' ? m.narration?.answer || m.text : m.text }));
-    setMessages((prev) => [...prev, userMsg, { id: aId, role: 'assistant', text: '', status: 'planning' }]);
+    const t0 = Date.now();
+    setMessages((prev) => [...prev, userMsg, { id: aId, role: 'assistant', text: '', status: 'planning', startedAt: t0 }]);
 
     try {
       // 1) Plan (AI chooses operations — no numbers)
@@ -246,6 +249,7 @@ export function AnalystPage({ rfx, normalization, normalizeInput, vendorTerms, q
         update(aId, { status: 'done', text: plan.clarifyingQuestion, plan, models: [planRes.model] });
         return;
       }
+      const tPlan = Date.now();
       update(aId, { status: 'calculating', plan });
 
       // 2) Execute (deterministic code — all the maths)
@@ -256,7 +260,8 @@ export function AnalystPage({ rfx, normalization, normalizeInput, vendorTerms, q
         questionnaireAnswers,
       });
       const chart = chartFor(plan, results);
-      update(aId, { status: 'writing', results, chart });
+      const tCalc = Date.now();
+      update(aId, { status: 'writing', results, chart, timings: { plan: tPlan - t0, calc: tCalc - tPlan } });
 
       // 3) Narrate (AI writes around the computed results), then 4) verify every figure
       try {
@@ -268,7 +273,13 @@ export function AnalystPage({ rfx, normalization, normalizeInput, vendorTerms, q
         });
         const checkText = `${narr.narration.answer}\n${narr.narration.keyNumbers.map((k) => k.value).join('\n')}`;
         const check = verifyNumbers(checkText, results);
-        update(aId, { status: 'done', narration: narr.narration, check, models: [planRes.model, narr.model] });
+        update(aId, {
+          status: 'done',
+          narration: narr.narration,
+          check,
+          models: [planRes.model, narr.model],
+          timings: { plan: tPlan - t0, calc: tCalc - tPlan, write: Date.now() - tCalc },
+        });
       } catch (e) {
         update(aId, {
           status: 'done',
@@ -397,11 +408,12 @@ function AssistantMessage({
   const assumptions = Array.from(new Set((m.results || []).flatMap((r) => r.assumptions)));
   const warnings = Array.from(new Set((m.results || []).flatMap((r) => r.warnings)));
 
-  if (m.status === 'planning' || m.status === 'calculating' || m.status === 'writing') {
+  if (m.status === 'planning' || m.status === 'calculating') {
     return (
       <div className="flex items-center gap-2 text-xs text-slate-500">
         <Loader2 className="w-4 h-4 animate-spin" />
-        {m.status === 'planning' ? 'Choosing the calculations…' : m.status === 'calculating' ? 'Calculating…' : 'Writing up the results…'}
+        {m.status === 'planning' ? 'Choosing which calculations to run…' : 'Calculating…'}
+        <Elapsed since={m.startedAt} />
       </div>
     );
   }
@@ -415,7 +427,12 @@ function AssistantMessage({
 
   return (
     <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-3">
-      {m.narration ? <RichText text={m.narration.answer} /> : <RichText text={m.text} />}
+      {m.status === 'writing' && (
+        <div className="flex items-center gap-2 text-xs text-slate-500">
+          <Loader2 className="w-4 h-4 animate-spin" /> Results calculated — writing the summary… <Elapsed since={m.startedAt} />
+        </div>
+      )}
+      {m.narration ? <RichText text={m.narration.answer} /> : m.text ? <RichText text={m.text} /> : null}
 
       {m.narration && m.narration.keyNumbers.length > 0 && (
         <div className="flex flex-wrap gap-2">
@@ -526,7 +543,27 @@ function AssistantMessage({
         ))}
       </div>
 
-      {m.models && <div className="text-[10px] text-slate-400">AI: {Array.from(new Set(m.models)).join(' → ')} · maths: deterministic code</div>}
+      {m.models && (
+        <div className="text-[10px] text-slate-400">
+          AI: {Array.from(new Set(m.models)).join(' → ')} · maths: deterministic code
+          {m.timings && (
+            <>
+              {' '}· plan {((m.timings.plan || 0) / 1000).toFixed(1)}s · calculate {((m.timings.calc || 0) / 1000).toFixed(2)}s
+              {m.timings.write !== undefined ? ` · write ${(m.timings.write / 1000).toFixed(1)}s` : ''}
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
+}
+
+function Elapsed({ since }: { since?: number }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(t);
+  }, []);
+  if (!since) return null;
+  return <span className="font-mono tabular-nums text-slate-400">{((now - since) / 1000).toFixed(0)}s</span>;
 }

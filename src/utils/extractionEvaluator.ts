@@ -275,9 +275,14 @@ export function evaluateQuestionnaireAndGate(params: {
   const vNameLower = vendor.name.trim().toLowerCase();
   for (const ha of historicalAnswers) {
     if (ha.source !== "previous year's records") continue;
+    const generic = /^(pvt|ltd|private|limited|packaging|industries|corrugated|corrugators|boxes|cartons|solutions|and|co|the)$/;
+    const tokens = (x: string) =>
+      x.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((t) => t.length >= 4 && !generic.test(t));
+    const haName = `${ha.vendorName || ''} ${ha.fileName || ''}`.toLowerCase().replace(/[_-]/g, ' ');
     const matchVendor =
       ha.vendorId === vendor.vendorId ||
-      (ha.vendorName && ha.vendorName.trim().toLowerCase() === vNameLower);
+      (ha.vendorName && ha.vendorName.trim().toLowerCase() === vNameLower) ||
+      tokens(vendor.name).some((t) => haName.includes(t));
     if (!matchVendor) continue;
     historicalByQId.set(normalizeQId(ha.questionId), ha);
   }
@@ -333,7 +338,28 @@ export function evaluateQuestionnaireAndGate(params: {
 
     // Deterministic mandatory checks
     if (qId === 'Q1') {
-      if (!isoCert) {
+      const histIsoDate =
+        !isoCert && source === "previous year's records"
+          ? (() => {
+              const m = `${answerText} ${normalizedValue}`.match(
+                /\d{1,2}[\s-][A-Za-z]{3,9}[\s-]\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{4}/
+              );
+              return m ? parseDateFlexible(m[0]) : null;
+            })()
+          : null;
+      if (!isoCert && histIsoDate) {
+        // Vendor said "same as last year": use last year's stated validity, but never as a clean pass
+        if (contractStartDate && histIsoDate.getTime() < contractStartDate.getTime()) {
+          result = 'fail';
+          reason = `Per last year's questionnaire, ISO 9001 valid only until ${formatIstDate(histIsoDate)} — before contract start; no current certificate submitted`;
+        } else if (contractEndDate && histIsoDate.getTime() <= contractEndDate.getTime()) {
+          result = 'warning';
+          reason = `Per last year's questionnaire (stale), ISO 9001 valid until ${formatIstDate(histIsoDate)} — expires during the contract; no current certificate submitted`;
+        } else {
+          result = 'warning';
+          reason = `Per last year's questionnaire (stale), ISO 9001 valid until ${formatIstDate(histIsoDate)}; no current certificate submitted`;
+        }
+      } else if (!isoCert) {
         result = 'unverified';
         if (source === "previous year's records") {
           reason =

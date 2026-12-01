@@ -8,8 +8,8 @@ import { GoogleGenAI, Type, type Schema } from '@google/genai';
 import type { AnalystContext, AnalystNarration, AnalystPlan } from '../src/types/analyst.ts';
 
 const MODEL = 'gemini-4-hydrogen';
-const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
-const TIMEOUT_MS = 40000;
+const FAST_MODEL = 'gemini-3.1-flash-lite';
+const TIMEOUT_MS = 25000;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -27,7 +27,11 @@ function isRetryable(err: unknown): boolean {
   );
 }
 
-async function callJson<T>(prompt: string, schema: Schema): Promise<{ data: T; model: string }> {
+async function callJson<T>(
+  prompt: string,
+  schema: Schema,
+  opts: { models: string[]; lowThinking?: boolean }
+): Promise<{ data: T; model: string }> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     const err = new Error('GEMINI_API_KEY is not configured on the server.') as Error & { status?: number };
@@ -36,27 +40,48 @@ async function callJson<T>(prompt: string, schema: Schema): Promise<{ data: T; m
   }
   const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
 
+  let thinkingSupported = Boolean(opts.lowThinking);
   const attempt = async (model: string) => {
     let lastErr: unknown = null;
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 2; i++) {
       try {
-        const response = await ai.models.generateContent({
-          model,
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          config: {
-            abortSignal: AbortSignal.timeout(TIMEOUT_MS),
-            responseMimeType: 'application/json',
-            responseSchema: schema,
-            temperature: 0.1,
-          },
-        });
+        const config: Record<string, unknown> = {
+          abortSignal: AbortSignal.timeout(TIMEOUT_MS),
+          responseMimeType: 'application/json',
+          responseSchema: schema,
+          temperature: 0.1,
+        };
+        // Planning is a simple routing task: ask for minimal thinking (faster). If the model
+        // doesn't accept the setting, retry once without it.
+        if (thinkingSupported) config.thinkingConfig = { thinkingLevel: 'low' };
+        let response;
+        try {
+          response = await ai.models.generateContent({
+            model,
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            config,
+          });
+        } catch (e) {
+          const m = String((e as { message?: string })?.message || e).toLowerCase();
+          if (thinkingSupported && /thinking|invalid argument|400/.test(m)) {
+            thinkingSupported = false;
+            delete config.thinkingConfig;
+            response = await ai.models.generateContent({
+              model,
+              contents: [{ role: 'user', parts: [{ text: prompt }] }],
+              config,
+            });
+          } else {
+            throw e;
+          }
+        }
         const text = response.text;
         if (!text) throw new Error('Gemini returned an empty response.');
         return { data: JSON.parse(text) as T, model };
       } catch (err) {
         lastErr = err;
-        if (isRetryable(err) && i < 2) {
-          await sleep(1500 * Math.pow(2, i));
+        if (isRetryable(err) && i < 1) {
+          await sleep(1200);
           continue;
         }
         throw err;
@@ -65,12 +90,16 @@ async function callJson<T>(prompt: string, schema: Schema): Promise<{ data: T; m
     throw lastErr;
   };
 
-  try {
-    return await attempt(MODEL);
-  } catch (err) {
-    if (isRetryable(err)) return await attempt(FALLBACK_MODEL);
-    throw err;
+  let lastErr: unknown = null;
+  for (const model of opts.models) {
+    try {
+      return await attempt(model);
+    } catch (err) {
+      lastErr = err;
+      if (!isRetryable(err)) throw err;
+    }
   }
+  throw lastErr;
 }
 
 // ---------------------------------------------------------------------------
@@ -156,8 +185,8 @@ You choose which deterministic operations the app should run to answer the buyer
 RFx: ${context.rfxId} (${context.category}). Currencies quoted: ${context.currenciesQuoted.join(', ') || 'INR'}.
 Vendors (use these exact vendorId values):
 ${context.vendors.map((v) => `- ${v.vendorId} = ${v.name} | quality gate: ${v.gate ?? 'n/a'} | responded: ${v.hasResponse}`).join('\n')}
-Lines (line | description | ply | print | uom | annual qty):
-${context.lines.map((l) => `${l.line} | ${l.description} | ${l.ply} | ${l.print} | ${l.uom} | ${l.annualQty}`).join('\n')}
+Lines (line:description, ply, print):
+${context.lines.map((l) => `${l.line}:${l.description}, ${l.ply}p, ${l.print}`).join('; ')}
 
 OPERATIONS (params in brackets; all optional unless stated):
 - split_award: cheapest landed vendor per line. [qualityClearedOnly, excludeSpecDeviations, excludeUnconfirmed, excludeVendorIds, vendorIds, maxVendors, fxUsdInr, assumedFreightPercentForUnknown, lines, ply, keyword, printed]
@@ -179,6 +208,8 @@ PLANNING RULES
 - "Limit to N vendors": split_award with maxVendors N (and a plain split_award + compare if they ask what it costs).
 - "Exclude spec deviations": split_award with excludeSpecDeviations true (+ base and compare if they ask whether the award changes).
 - Unless the buyer says otherwise, follow the RFx evaluation rule: award questions use qualityClearedOnly true. If they say "ignore quality" or "all vendors", use false.
+- "Which vendors cleared/passed/qualified (quality, questionnaire, gate)" and "why did others fail": vendor_summary + questionnaire. Nothing else.
+- Use ONLY the operations needed for the question. NEVER add clarification_items unless the buyer explicitly asks to draft emails, contact vendors, or what to ask / what is missing.
 - "Which numbers are you least sure about": uncertain_values. "Where did X's discount come from": source_lookup with vendorId and topic.
 - "Chart"/"graph"/"plot": set chart with type bar (one series) or grouped_bar (several vendors), fromOpId = the op with the data. Otherwise chart = null.
 - "Draft clarification emails" / "what do we need to ask": clarification_items.
@@ -191,7 +222,7 @@ ${history.slice(-6).map((h) => `${h.role.toUpperCase()}: ${h.text.slice(0, 600)}
 
 BUYER QUESTION: ${question}`;
 
-  const { data, model } = await callJson<AnalystPlan>(prompt, planSchema);
+  const { data, model } = await callJson<AnalystPlan>(prompt, planSchema, { models: [MODEL, FAST_MODEL], lowThinking: true });
   const plan: AnalystPlan = {
     intent: data.intent || '',
     clarifyingQuestion: data.clarifyingQuestion || null,
@@ -235,6 +266,20 @@ const narrationSchema: Schema = {
   required: ['answer', 'keyNumbers', 'followUps', 'clarificationEmails'],
 };
 
+function addWorkingDays(d: Date, n: number): Date {
+  const x = new Date(d);
+  let added = 0;
+  while (added < n) {
+    x.setDate(x.getDate() + 1);
+    const day = x.getDay();
+    if (day !== 0 && day !== 6) added += 1;
+  }
+  return x;
+}
+
+const fmtDate = (d: Date) =>
+  d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }).replace(/ /g, '-');
+
 export async function narrateAnalystResults(params: {
   question: string;
   rfxId: string;
@@ -242,7 +287,9 @@ export async function narrateAnalystResults(params: {
   results: unknown;
 }): Promise<{ narration: AnalystNarration; model: string }> {
   const { question, results, rfxId, buyerName } = params;
-  const prompt = `You are a senior procurement analyst writing for a category buyer. The app has ALREADY calculated everything with exact code.
+  const today = new Date();
+  const replyBy = fmtDate(addWorkingDays(today, 3));
+  const prompt = `Today is ${fmtDate(today)}. You are a senior procurement analyst writing for a category buyer. The app has ALREADY calculated everything with exact code.
 Write a short, direct answer to the buyer's question using ONLY the results below.
 
 STRICT RULES
@@ -251,9 +298,10 @@ STRICT RULES
 2. If a result has warnings, mention the important ones plainly (e.g. not like-for-like, lines excluded, unconfirmed values, provisional award). Never hide them.
 3. If winning values still need review, say the recommendation is provisional until they are confirmed. Do not recommend awarding on unconfirmed data.
 4. Lead with the answer in one sentence. Then 2-5 short bullets. Max ~170 words. Plain language, no jargon. Use "**bold**" sparingly.
-5. keyNumbers: 2-4 headline figures copied exactly from the results (label + value with ₹/Cr/lakh/% as appropriate).
+5. keyNumbers: 2-4 headline figures that answer THIS question, copied exactly from the results (label + value with ₹/Cr/lakh/% as appropriate). For quality-gate questions use the vendor counts / eligible vendors, not money. Return an empty list if no figure is relevant.
+5b. If there is a vendor_summary or questionnaire result, name EVERY vendor with its gate result (PASS / PASS WITH WARNINGS / FAIL / UNVERIFIED) and its main reason in plain words.
 6. followUps: 2-3 short, useful next questions the buyer could ask.
-7. If there is a clarification_items result: write one email per vendor with issues in clarificationEmails — polite, specific, numbered list of what you need, ask for a reply by a reasonable date, sign off as ${buyerName || 'the buyer'}, reference RFx ${rfxId}. Do not invent prices. Otherwise return an empty list.
+7. If there is a clarification_items result: write one email per vendor with issues in clarificationEmails — polite, specific, numbered list of what you need, ask for a reply by ${replyBy}, sign off as ${buyerName || 'the buyer'}, reference RFx ${rfxId}. Do not invent prices. Otherwise return an empty list.
 8. If an operation has an "error", say briefly what could not be calculated.
 
 BUYER QUESTION: ${question}
@@ -261,7 +309,7 @@ BUYER QUESTION: ${question}
 RESULTS (JSON):
 ${JSON.stringify(results).slice(0, 60000)}`;
 
-  const { data, model } = await callJson<AnalystNarration>(prompt, narrationSchema);
+  const { data, model } = await callJson<AnalystNarration>(prompt, narrationSchema, { models: [FAST_MODEL, MODEL], lowThinking: true });
   return {
     narration: {
       answer: data.answer || '',
