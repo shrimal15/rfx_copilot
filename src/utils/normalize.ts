@@ -180,6 +180,23 @@ function isPreviousContractRule(r: RateRuleReference | null | undefined): boolea
   return PREVIOUS_CONTRACT_RE.test(`${r.appliesTo} ${r.basis} ${r.source}`);
 }
 
+function vendorUsesPrevious(
+  _vendorId: string,
+  rules: RateRuleReference[],
+  vt: VendorTermsDoc | undefined,
+  qvs: QuoteValueDoc[],
+  responses: ResponseDoc[]
+): boolean {
+  if (rules.some(isPreviousContractRule)) return true;
+  const text = [
+    ...responses.map((r) => `${r.subject || ''} ${r.emailBody || ''}`),
+    ...qvs.map((q) => `${q.sourceSnippet || ''} ${q.extractionReason || ''}`),
+    vt?.otherNotes?.value || '',
+    vt?.otherNotes?.sourceSnippet || '',
+  ].join(' ');
+  return /(same as last year|rest (?:same|as) (?:last|previous)|as per (?:last|previous) year|last year'?s (?:rate|price)|previous year'?s (?:rate|price)|same as (?:previous|existing) (?:contract|rates?))/i.test(text);
+}
+
 function ruleAppliesToPly(r: RateRuleReference, ply: string | null): boolean {
   if (!ply) return false;
   const m = String(r.appliesTo || '').match(/(\d)\s*-?\s*ply/i);
@@ -242,7 +259,8 @@ interface ContractView {
 function buildContractView(h: HistoricalContractInput | null): ContractView | null {
   if (!h || (!h.terms && h.items.length === 0)) return null;
   const terms = h.terms;
-  const adderText = terms?.printingAdder || '';
+  const adderRow = (terms?.detectedTerms || []).find((d) => /print/i.test(d.label));
+  const adderText = terms?.printingAdder || (adderRow ? `${adderRow.value} ${adderRow.unit} ${adderRow.rawRow}` : '');
   const adderMatch = adderText.match(/(\d)\s*(?:-|–|to)\s*(\d)\s*colou?r/i);
   const upToMatch = adderText.match(/up\s*to\s*(\d)\s*colou?r/i);
   const maxColours = adderMatch
@@ -261,7 +279,9 @@ function buildContractView(h: HistoricalContractInput | null): ContractView | nu
     printAdder: toNum(adderText),
     printAdderMaxColours: maxColours,
     printAdderText: adderText,
-    freightPerKg: terms?.freightPerKg ? toNum(terms.freightPerKg) : null,
+    freightPerKg: terms?.freightPerKg
+      ? toNum(terms.freightPerKg)
+      : toNum((terms?.detectedTerms || []).find((d) => /freight/i.test(d.label))?.value),
     item: (li) => {
       const code = li.itemCode.trim().toLowerCase();
       return (
@@ -363,26 +383,44 @@ function resolveFreight(
         }
       : null;
 
+  // Vendors often write "extra at actuals — estimate approx. 3%" or "Rs 1.10/kg". If the extracted basis lost
+  // the number, recover it deterministically from the vendor's own words (flagged as an estimate).
+  const fromNote = (): FreightResolution | null => {
+    const note = `${vt?.freight?.sourceSnippet || ''} ${vt?.otherNotes?.value || ''} ${vt?.otherNotes?.sourceSnippet || ''}`;
+    if (!/freight|transport|delivery|cartage/i.test(note)) return null;
+    const pct = note.match(/(\d+(?:\.\d+)?)\s*%/);
+    if (pct) {
+      const v = Number(pct[1]) / 100;
+      return { kind: 'percent', value: v, text: `~${fmt(v * 100, 2)}% estimate from vendor's note: "${note.trim().slice(0, 90)}"`, inferred: true };
+    }
+    const kg = note.match(/(?:rs\.?|₹|inr)\s*(\d+(?:\.\d+)?)\s*(?:\/|per)\s*kg/i);
+    if (kg) {
+      const v = Number(kg[1]);
+      return { kind: 'per_kg', value: v, text: `₹${fmt(v)}/kg from vendor's note: "${note.trim().slice(0, 90)}"`, inferred: true };
+    }
+    return null;
+  };
+
   if (!src) {
-    return prevFreight() || { kind: 'unknown', value: 0, text: 'Freight not stated — add an assumption in Settings', inferred: false };
+    return prevFreight() || fromNote() || { kind: 'unknown', value: 0, text: 'Freight not stated — add an assumption in Settings', inferred: false };
   }
   switch (src.basis) {
     case 'included':
       return { kind: 'included', value: 0, text: `Included (${src.label})`, inferred: false };
     case 'percent_estimate': {
       const v = toNum(src.value);
-      if (v === null) return { kind: 'unknown', value: 0, text: 'Freight % not given — add an assumption in Settings', inferred: false };
+      if (v === null) return fromNote() || { kind: 'unknown', value: 0, text: 'Freight % not given — add an assumption in Settings', inferred: false };
       const pct = v > 1 ? v / 100 : v;
       return { kind: 'percent', value: pct, text: `${fmt(pct * 100, 2)}% estimate (${src.label})`, inferred: false };
     }
     case 'per_kg': {
       const v = toNum(src.value);
-      if (v === null) return prevFreight() || { kind: 'unknown', value: 0, text: 'Freight per kg not given', inferred: false };
+      if (v === null) return prevFreight() || fromNote() || { kind: 'unknown', value: 0, text: 'Freight per kg not given', inferred: false };
       return { kind: 'per_kg', value: v, text: `₹${fmt(v)}/kg (${src.label})`, inferred: false };
     }
     default:
       return (
-        prevFreight() || {
+        prevFreight() || fromNote() || {
           kind: 'unknown',
           value: 0,
           text: 'Freight "at actuals" with no estimate — add an assumption in Settings',
@@ -428,7 +466,7 @@ export function normalizeAll(input: NormalizeInput): NormalizationResult {
       ...(vt?.rateRules || []),
       ...vQvs.map((q) => q.ruleReference).filter((r): r is RateRuleReference => Boolean(r)),
     ];
-    const usesPrevious = rules.some(isPreviousContractRule);
+    const usesPrevious = vendorUsesPrevious(vendor.vendorId, rules, vt, vQvs, responsesByVendor.get(vendor.vendorId) || []);
     const contractForVendor = usesPrevious && contract ? contract : null;
     const contractVendorMismatch = Boolean(usesPrevious && contract && !contract.belongsTo(vendor.name));
 
@@ -762,7 +800,7 @@ export function normalizeAll(input: NormalizeInput): NormalizationResult {
           cell.steps.push(`Freight: ${freight.text}. Landed cost not calculated.`);
           cell.flags.push('Freight unknown');
         }
-        if (freight.inferred) cell.flags.push('Freight from last year');
+        if (freight.inferred) cell.flags.push(/last year/i.test(freight.text) ? 'Freight from last year' : 'Freight estimated');
         if (cell.freight !== null) {
           cell.landed = round2(unit + cell.freight);
           cell.annualValue = cell.landed * li.annualQty;
@@ -825,7 +863,7 @@ export function normalizeAll(input: NormalizeInput): NormalizationResult {
       ...(vt?.rateRules || []),
       ...vQvs.map((q) => q.ruleReference).filter((r): r is RateRuleReference => Boolean(r)),
     ];
-    const usesPrevious = rules.some(isPreviousContractRule);
+    const usesPrevious = vendorUsesPrevious(vendor.vendorId, rules, vt, vQvs, responses);
     const freight = resolveFreight(vendor.vendorId, vt, settings, usesPrevious, usesPrevious ? contract : null);
     const flags: VendorFlag[] = [];
 
@@ -861,7 +899,11 @@ export function normalizeAll(input: NormalizeInput): NormalizationResult {
     if (hasResponse && freight.kind === 'unknown') {
       flags.push({ label: 'Freight unknown', detail: freight.text, severity: 'high' });
     } else if (freight.inferred) {
-      flags.push({ label: 'Freight from last year', detail: freight.text, severity: 'medium' });
+      flags.push({
+        label: /last year/i.test(freight.text) ? 'Freight from last year' : 'Freight estimated',
+        detail: freight.text,
+        severity: 'medium',
+      });
     }
 
     // Validity

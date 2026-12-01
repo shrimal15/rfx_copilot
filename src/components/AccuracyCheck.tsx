@@ -104,7 +104,15 @@ export function AccuracyCheck({ normalization }: AccuracyCheckProps) {
       let verdict: Verdict;
       if (t.unit === null && ours.unit === null) verdict = 'both_blank';
       else if (unitOk && landedOk) verdict = 'match';
-      else verdict = c && (c.status === 'needs_review' || c.status === 'inferred') ? 'caught' : 'silent';
+      else
+        verdict =
+          c &&
+          (c.status === 'needs_review' ||
+            c.status === 'inferred' ||
+            // landed cost blank because freight is unknown: shown as a vendor-level "Freight unknown" flag
+            (unitOk && ours.landed === null && c.flags.includes('Freight unknown')))
+            ? 'caught'
+            : 'silent';
       return { t, c, ours, verdict };
     });
     const valued = checks.filter((x) => x.verdict !== 'both_blank');
