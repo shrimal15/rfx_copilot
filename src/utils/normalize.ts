@@ -129,6 +129,8 @@ export interface NormalizeInput {
   /** Optional what-if overrides (used by scenario analysis). */
   scenario?: {
     fxOverrides?: Record<string, number>;
+    /** What-if: freight % applied to vendors whose freight is otherwise unknown */
+    unknownFreightPercent?: number;
   };
   now?: Date;
 }
@@ -394,6 +396,22 @@ function resolveFreight(
   vt: VendorTermsDoc | undefined,
   settings: SettingsDoc | null,
   usesPrevious: boolean,
+  contract: ContractView | null,
+  scenario?: NormalizeInput['scenario']
+): FreightResolution {
+  const r = resolveFreightBase(vendorId, vt, settings, usesPrevious, contract);
+  if (r.kind === 'unknown' && scenario?.unknownFreightPercent !== undefined && scenario.unknownFreightPercent >= 0) {
+    const pct = scenario.unknownFreightPercent / 100;
+    return { kind: 'percent', value: pct, text: `${fmt(pct * 100, 2)}% what-if freight assumption`, inferred: true };
+  }
+  return r;
+}
+
+function resolveFreightBase(
+  vendorId: string,
+  vt: VendorTermsDoc | undefined,
+  settings: SettingsDoc | null,
+  usesPrevious: boolean,
   contract: ContractView | null
 ): FreightResolution {
   const override: FreightAssumptionSetting | undefined = (settings?.freightAssumptions || []).find(
@@ -504,7 +522,7 @@ export function normalizeAll(input: NormalizeInput): NormalizationResult {
     const contractForVendor = usesPrevious && contract ? contract : null;
     const contractVendorMismatch = Boolean(usesPrevious && contract && !contract.belongsTo(vendor.name));
 
-    const freight = resolveFreight(vendor.vendorId, vt, settings, usesPrevious, contractForVendor);
+    const freight = resolveFreight(vendor.vendorId, vt, settings, usesPrevious, contractForVendor, scenario);
     const gstTermText = `${vt?.gstBasis?.value || ''} ${vt?.gstBasis?.sourceSnippet || ''}`;
     const gstInclusiveTerm = /incl(?:usive|uding|\.)?\s*(?:of\s*)?(?:gst|tax)|gst\s*incl/i.test(gstTermText) &&
       !/(?:extra|exclusive|excl\.?|plus|additional)/i.test(vt?.gstBasis?.value || '');
@@ -922,7 +940,7 @@ export function normalizeAll(input: NormalizeInput): NormalizationResult {
       ...vQvs.map((q) => q.ruleReference).filter((r): r is RateRuleReference => Boolean(r)),
     ];
     const usesPrevious = vendorUsesPrevious(vendor.vendorId, rules, vt, vQvs, responses);
-    const freight = resolveFreight(vendor.vendorId, vt, settings, usesPrevious, usesPrevious ? contract : null);
+    const freight = resolveFreight(vendor.vendorId, vt, settings, usesPrevious, usesPrevious ? contract : null, scenario);
     const flags: VendorFlag[] = [];
 
     // Late
@@ -1123,4 +1141,52 @@ export function computeSplitAward(result: NormalizationResult, f: AwardFilters):
     lines.push({ line: li.line, winner, candidates: cands.length });
   }
   return { lines, total, uncovered };
+}
+
+
+// ---------------------------------------------------------------------------
+// Last year's prices (for savings analysis)
+// ---------------------------------------------------------------------------
+
+export interface LastYearPrice {
+  unit: number | null;
+  freight: number | null;
+  landed: number | null;
+  basis: string;
+}
+
+/** Last year's contract price for an RFx line, or null if the item was not in the contract. */
+export function lastYearPriceForLine(h: HistoricalContractInput | null, li: RfxLineItem): LastYearPrice {
+  const c = buildContractView(h);
+  if (!c) return { unit: null, freight: null, landed: null, basis: 'No historical contract imported' };
+  const item = c.item(li);
+  if (!item) return { unit: null, freight: null, landed: null, basis: 'Not in last year\'s contract' };
+  let unit: number | null = null;
+  let basis = '';
+  const fixed = toNum(item.perPieceRate);
+  if (fixed !== null && !/board|kg/i.test(item.pricingBasis)) {
+    unit = fixed;
+    basis = `Fixed ₹${fmt(fixed)}/pc`;
+  } else {
+    const ply = plyDigit(li.ply);
+    const br = c.boardRate(ply);
+    const colours = Number(li.colours) || 0;
+    if (br !== null) {
+      if (colours === 0) {
+        unit = br * li.weightKg;
+        basis = `₹${fmt(br)}/kg × ${fmt(li.weightKg)} kg`;
+      } else if (c.printAdder !== null && colours <= c.printAdderMaxColours) {
+        unit = br * li.weightKg + colours * c.printAdder;
+        basis = `₹${fmt(br)}/kg × ${fmt(li.weightKg)} kg + ${colours} × ₹${fmt(c.printAdder)} print`;
+      } else {
+        basis = `Printing for ${colours} colours not covered by last year's adder`;
+      }
+    } else {
+      basis = `No ${ply}-ply board rate last year`;
+    }
+  }
+  if (unit === null) return { unit: null, freight: null, landed: null, basis };
+  unit = round2(unit);
+  const freight = c.freightPerKg !== null ? round2(c.freightPerKg * li.weightKg) : null;
+  return { unit, freight, landed: freight !== null ? round2(unit + freight) : null, basis };
 }

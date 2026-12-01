@@ -8,6 +8,7 @@ import {
   startResponseExtractionJob,
   StepError,
 } from './server/extractJob.ts';
+import { narrateAnalystResults, planAnalystQuestion } from './server/analystService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -103,6 +104,52 @@ async function startServer() {
             ? err.message
             : 'Failed to read extraction status.',
         step: 'status_lookup',
+      });
+    }
+  });
+
+  // Analyst: Gemini plans which deterministic operations to run (no maths)...
+  app.post('/api/analyst/plan', async (req, res) => {
+    try {
+      const body = req.body as { question?: unknown; history?: unknown; context?: unknown } | undefined;
+      const question = typeof body?.question === 'string' ? body.question.trim() : '';
+      if (!question || !body?.context) {
+        res.status(400).json({ error: 'question and context are required', step: 'validate_request' });
+        return;
+      }
+      const history = Array.isArray(body.history) ? (body.history as Array<{ role: 'user' | 'assistant'; text: string }>) : [];
+      const result = await planAnalystQuestion({ question, history, context: body.context as never });
+      res.json(result);
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      res.status(typeof status === 'number' && status >= 400 && status < 600 ? status : 500).json({
+        error: err instanceof Error ? err.message : 'Analyst planning failed.',
+        step: 'analyst_plan',
+      });
+    }
+  });
+
+  // ...and then writes the answer around the computed results (it may only quote those numbers)
+  app.post('/api/analyst/narrate', async (req, res) => {
+    try {
+      const body = req.body as { question?: unknown; results?: unknown; rfxId?: unknown; buyerName?: unknown } | undefined;
+      const question = typeof body?.question === 'string' ? body.question.trim() : '';
+      if (!question || !body?.results) {
+        res.status(400).json({ error: 'question and results are required', step: 'validate_request' });
+        return;
+      }
+      const result = await narrateAnalystResults({
+        question,
+        results: body.results,
+        rfxId: typeof body.rfxId === 'string' ? body.rfxId : '',
+        buyerName: typeof body.buyerName === 'string' ? body.buyerName : '',
+      });
+      res.json(result);
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      res.status(typeof status === 'number' && status >= 400 && status < 600 ? status : 500).json({
+        error: err instanceof Error ? err.message : 'Analyst narration failed.',
+        step: 'analyst_narrate',
       });
     }
   });

@@ -38,10 +38,10 @@ import { InboxPage } from './components/InboxPage';
 import { AuditLogPage } from './components/AuditLogPage';
 import { ComparisonPage } from './components/ComparisonPage';
 import { SettingsPage } from './components/SettingsPage';
-import { ComingNextPage } from './components/ComingNextPage';
 import { ReviewQueuePage, buildReviewQueue } from './components/ReviewQueuePage';
 import { AccuracyCheck } from './components/AccuracyCheck';
-import { normalizeAll, type HistoricalContractInput } from './utils/normalize';
+import { AnalystPage } from './components/AnalystPage';
+import { normalizeAll, type HistoricalContractInput, type NormalizeInput } from './utils/normalize';
 import { extractContractItemRows } from './utils/parsers';
 
 const NAV_ITEMS: Array<{
@@ -56,7 +56,7 @@ const NAV_ITEMS: Array<{
   { id: 'inbox', label: 'Inbox', icon: Inbox },
   { id: 'review_queue', label: 'Review Queue', icon: CheckSquare },
   { id: 'comparison', label: 'Comparison', icon: BarChart3 },
-  { id: 'analyst', label: 'Analyst', icon: Sparkles, comingNext: true },
+  { id: 'analyst', label: 'Analyst', icon: Sparkles },
   { id: 'audit_log', label: 'Audit Log', icon: History },
 ];
 
@@ -132,20 +132,20 @@ function WorkspaceShell() {
   }, [historicalContract]);
 
   // Deterministic normalization: recomputed live whenever data, buyer decisions or settings change
-  const normalization = useMemo(
-    () =>
-      normalizeAll({
-        rfx: activeRfx,
-        vendors,
-        responses,
-        quoteValues,
-        vendorTerms,
-        questionnaireAnswers,
-        settings,
-        historical: historicalInput,
-      }),
+  const normalizeInput = useMemo<NormalizeInput>(
+    () => ({
+      rfx: activeRfx,
+      vendors,
+      responses,
+      quoteValues,
+      vendorTerms,
+      questionnaireAnswers,
+      settings,
+      historical: historicalInput,
+    }),
     [activeRfx, vendors, responses, quoteValues, vendorTerms, questionnaireAnswers, settings, historicalInput]
   );
+  const normalization = useMemo(() => normalizeAll(normalizeInput), [normalizeInput]);
   const reviewCount = useMemo(
     () => buildReviewQueue(normalization).filter((q) => q.cell.status === 'needs_review').length,
     [normalization]
@@ -344,9 +344,13 @@ function WorkspaceShell() {
           )}
 
           {activeNav === 'analyst' && (
-            <ComingNextPage
-              title="Category Analyst"
-              description="Coming next — server-side Gemini procurement analysis covering cost drivers, commercial terms deltas, and award recommendations."
+            <AnalystPage
+              rfx={activeRfx}
+              normalization={normalization}
+              normalizeInput={normalizeInput}
+              vendorTerms={vendorTerms}
+              questionnaireAnswers={questionnaireAnswers}
+              auditLog={auditLog}
             />
           )}
 

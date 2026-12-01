@@ -100,7 +100,9 @@ export function AccuracyCheck({ normalization }: AccuracyCheckProps) {
       const c = normalization.cells.get(cellKey(t.vendorId, t.line));
       const ours = { unit: c?.unitPrice ?? null, landed: c?.landed ?? null };
       const unitOk = near(ours.unit, t.unit);
-      const landedOk = near(ours.landed, t.landed);
+      // The answer key may leave landed blank (e.g. vendor gave no freight). Then only the unit price is compared,
+      // so a buyer freight assumption doesn't count as an error.
+      const landedOk = t.landed === null ? true : near(ours.landed, t.landed);
       let verdict: Verdict;
       if (t.unit === null && ours.unit === null) verdict = 'both_blank';
       else if (unitOk && landedOk) verdict = 'match';
