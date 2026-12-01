@@ -197,6 +197,14 @@ function vendorUsesPrevious(
   return /(same as last year|rest (?:same|as) (?:last|previous)|as per (?:last|previous) year|last year'?s (?:rate|price)|previous year'?s (?:rate|price)|same as (?:previous|existing) (?:contract|rates?))/i.test(text);
 }
 
+/** The number exactly as the vendor wrote it: "Rs. 6,792/-" → 6792, "₹1,23,456.50" → 123456.5 (Indian/Western commas). */
+function writtenNumber(rawText: string | null | undefined): number | null {
+  const m = String(rawText || '').match(/\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?/);
+  if (!m) return null;
+  const n = Number(m[0].replace(/,/g, ''));
+  return Number.isFinite(n) ? n : null;
+}
+
 /** Look at the words right after the price in the vendor's text for an explicit unit like "per thousand". */
 function statedUnitBasisNearPrice(
   snippet: string | null | undefined,
@@ -731,6 +739,21 @@ export function normalizeAll(input: NormalizeInput): NormalizationResult {
             cell.reviewReasons.push(
               `Could not decide which quantity slab applies (${primary.priceTiers.map((t) => `${t.condition}: ${t.price}`).join('; ')})`
             );
+          }
+        }
+
+        // Cross-check the extracted number against the digits as written (e.g. "Rs. 6,792" read as 6.792)
+        if (price !== null && price !== undefined && !(primary.priceTiers && primary.priceTiers.length > 0)) {
+          const written = writtenNumber(primary.rawPriceText);
+          if (written !== null && written !== price && price > 0) {
+            const ratio = written / price;
+            if ([10, 100, 1000].some((k) => Math.abs(ratio - k) < 1e-6 * k)) {
+              cell.steps.push(
+                `Extracted value ${price} does not match the text "${primary.rawPriceText}" — using ${written} as written`
+              );
+              cell.flags.push('Number re-read from vendor text');
+              price = written;
+            }
           }
         }
 
