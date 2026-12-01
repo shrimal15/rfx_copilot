@@ -122,10 +122,12 @@ export function checkReadiness(d: RfxDraft, now: Date = new Date()): { issues: R
   if (q.length === 0) {
     add({ severity: 'warning', area: 'Questionnaire', message: 'No supplier questionnaire.', why: 'Quality cannot be compared or gated.' });
   } else {
-    if (!q.some((x) => x.type === 'mandatory')) {
+    const isMandatory = (x: { type: string; rule: string }) => x.type === 'mandatory' || /^\s*mandatory\b/i.test(x.rule || '');
+    const isScored = (x: { type: string; rule: string }) => x.type === 'scored' || /^\s*scored\b/i.test(x.rule || '');
+    if (!q.some(isMandatory)) {
       add({ severity: 'warning', area: 'Questionnaire', message: 'No mandatory (pass/fail) criteria.', why: 'Without a gate, the cheapest vendor wins even if they fail on quality.' });
     }
-    const unmeasurable = q.filter((x) => (x.type === 'mandatory' || x.type === 'scored') && !/\d|yes|y\/n|valid|attach/i.test(`${x.rule} ${x.question}`));
+    const unmeasurable = q.filter((x) => (isMandatory(x) || isScored(x)) && !/\d|yes|y\/n|valid|attach/i.test(`${x.rule} ${x.question}`));
     if (unmeasurable.length) {
       add({
         severity: 'info',

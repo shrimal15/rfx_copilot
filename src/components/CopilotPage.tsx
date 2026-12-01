@@ -101,7 +101,19 @@ function draftFromRfx(r: RfxDoc): RfxDraft {
       uom: l.uom,
       notes: '',
     })),
-    questionnaire: r.questionnaire.map((q) => ({ ...q })),
+    // Older imports keep "Mandatory:/Scored:" in the rule text — carry that into the type
+    questionnaire: r.questionnaire.map((q) => ({
+      ...q,
+      type: /^\s*mandatory\b/i.test(q.rule || '')
+        ? 'mandatory'
+        : /^\s*scored\b/i.test(q.rule || '')
+          ? 'scored'
+          : /^\s*optional\b/i.test(q.rule || '')
+            ? 'optional'
+            : /^\s*commercial\b/i.test(q.rule || '')
+              ? 'commercial'
+              : q.type,
+    })),
     vendorInstructions:
       'Quote in the attached template only: one price per line per UoM, in INR, excluding GST, delivered to our plant. State any deviation from specification explicitly. Attach your ISO 9001 certificate and questionnaire.',
     invitedVendors: (r.invitedVendors || []).map((v) => ({ name: v.name, email: v.contactEmail || '' })),
