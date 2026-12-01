@@ -73,6 +73,37 @@ const SUGGESTED = [
 
 const STORAGE_KEY = 'rfx-copilot-analyst-chat-v1';
 
+/**
+ * Safety net: if the buyer asked an exchange-rate what-if ("rupee moves to 92") but the plan forgot the
+ * rate, add it deterministically — base award + scenario award + comparison — and say so.
+ */
+function repairFxPlan(plan: AnalystPlan, question: string) {
+  if (!/rupee|usd|dollar|exchange|\bfx\b|\binr\b/i.test(question)) return;
+  if (plan.operations.some((o) => o.params?.fxUsdInr !== undefined)) return;
+  const m = question.match(/(\d{2,3}(?:\.\d+)?)/);
+  const rate = m ? Number(m[1]) : NaN;
+  if (!(rate >= 40 && rate <= 200)) return;
+  const splits = plan.operations.filter((o) => o.op === 'split_award');
+  if (splits.length >= 2) {
+    splits[splits.length - 1].params = { ...splits[splits.length - 1].params, fxUsdInr: rate };
+  } else {
+    const baseParams = splits[0]?.params || { qualityClearedOnly: true };
+    const used = new Set(plan.operations.map((o) => o.id));
+    const id = (p: string) => {
+      let i = 1;
+      while (used.has(`${p}${i}`)) i++;
+      used.add(`${p}${i}`);
+      return `${p}${i}`;
+    };
+    const baseId = splits[0]?.id || id('fxbase');
+    if (!splits[0]) plan.operations.push({ id: baseId, op: 'split_award', label: 'Split award (current rate)', params: baseParams });
+    const scenId = id('fx');
+    plan.operations.push({ id: scenId, op: 'split_award', label: `Split award at ₹${rate}/USD`, params: { ...baseParams, fxUsdInr: rate } });
+    plan.operations.push({ id: id('cmp'), op: 'compare', label: `Current rate vs ₹${rate}/USD`, params: { leftOpId: baseId, rightOpId: scenId } });
+  }
+  plan.intent = `${plan.intent} [exchange-rate scenario ₹${rate}/USD added by the app]`;
+}
+
 async function postJson<T>(url: string, body: unknown): Promise<T> {
   const res = await fetch(url, {
     method: 'POST',
@@ -264,6 +295,7 @@ export function AnalystPage({ rfx, normalization, normalizeInput, vendorTerms, q
         return;
       }
       const tPlan = Date.now();
+      repairFxPlan(plan, q);
       update(aId, { status: 'calculating', plan });
 
       // 2) Execute (deterministic code — all the maths)

@@ -13,6 +13,7 @@ import type {
 } from '../types/analyst';
 import type { QuestionnaireAnswerDoc, RfxLineItem, VendorTermsDoc } from '../types/rfx';
 import {
+  canonicalCurrency,
   cellKey,
   isCellEligible,
   isQualityCleared,
@@ -50,7 +51,7 @@ function short(name: string) {
 export function buildAnalystContext(n: NormalizationResult, rfxId: string, category: string): AnalystContext {
   const currencies = new Set<string>();
   for (const c of n.cells.values()) {
-    if (c.qv?.rawCurrency) currencies.add(c.qv.rawCurrency.toUpperCase());
+    if (c.qv?.rawCurrency) currencies.add(canonicalCurrency(c.qv.rawCurrency));
   }
   return {
     rfxId,
@@ -297,6 +298,16 @@ function awardResult(
   if (inferred.length) assumptions.push(`${inferred.length} winning value(s) are inferred from rules/last year's contract: ${inferred.join(', ')}.`);
   const warnings: string[] = [];
   if (a.uncovered.length) warnings.push(`No eligible price for line(s) ${a.uncovered.join(', ')} — the total excludes them.`);
+  if (p.fxUsdInr !== undefined) {
+    const reconverted = lines
+      .flatMap((li) => n.vendors.map((v) => n.cells.get(cellKey(v.vendorId, li.line))))
+      .filter((c): c is NormalizedCell => Boolean(c && c.steps.some((s) => /what-if scenario/.test(s))));
+    if (reconverted.length) {
+      assumptions.push(`What-if: ${reconverted.length} USD-quoted value(s) re-converted at ₹${p.fxUsdInr} per USD.`);
+    } else {
+      warnings.push(`What-if exchange rate ₹${p.fxUsdInr} had no effect: no USD-quoted prices were found to re-convert.`);
+    }
+  }
   if (unconfirmed.length) {
     warnings.push(
       `${unconfirmed.length} winning value(s) still need buyer review: ${unconfirmed.join(', ')}. Treat this award as provisional until they are confirmed.`

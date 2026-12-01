@@ -353,18 +353,31 @@ interface FxResolution {
   fromBuyer: boolean;
 }
 
+/** "US$", "usd", "$", "US Dollars" → "USD"; "Rs.", "₹", "INR" → "INR" */
+export function canonicalCurrency(raw: string | null | undefined): string {
+  const t = String(raw || '').trim().toUpperCase();
+  if (!t) return 'INR';
+  if (/^(INR|RS\.?|RUPEES?|₹|INDIAN RUPEES?)$/.test(t) || t.includes('INR') || t.includes('₹') || /RUPEE/.test(t)) return 'INR';
+  if (/USD|US\s*\$|^\$$|DOLLAR/.test(t)) return 'USD';
+  if (/EUR|€|EURO/.test(t)) return 'EUR';
+  if (/GBP|£|POUND/.test(t)) return 'GBP';
+  return t.replace(/[^A-Z]/g, '').slice(0, 3) || t;
+}
+
 function resolveFx(
   currency: string,
   vt: VendorTermsDoc | undefined,
   settings: SettingsDoc | null,
   scenario?: NormalizeInput['scenario']
 ): FxResolution {
-  const cur = (currency || 'INR').toUpperCase().trim();
-  if (cur === 'INR' || cur === 'RS' || cur === '₹') return { rate: 1, text: 'INR', fromBuyer: false };
-  const scen = scenario?.fxOverrides?.[cur];
+  const cur = canonicalCurrency(currency);
+  if (cur === 'INR') return { rate: 1, text: 'INR', fromBuyer: false };
+  const scen =
+    scenario?.fxOverrides?.[cur] ??
+    Object.entries(scenario?.fxOverrides || {}).find(([k]) => canonicalCurrency(k) === cur)?.[1];
   if (scen) return { rate: scen, text: `${cur} at ₹${fmt(scen)} (what-if scenario)`, fromBuyer: true };
   const buyer = (settings?.fxRates || []).find(
-    (r: FxRateSetting) => r.currency.toUpperCase() === cur && r.buyerSet === true && r.rateToInr > 0
+    (r: FxRateSetting) => canonicalCurrency(r.currency) === cur && r.buyerSet === true && r.rateToInr > 0
   );
   if (buyer) {
     return {
@@ -959,13 +972,13 @@ export function normalizeAll(input: NormalizeInput): NormalizationResult {
     }
 
     // Currency / FX
-    const nonInr = vQvs.find((q) => q.rawCurrency && !/^(inr|rs|₹)$/i.test(q.rawCurrency.trim()));
+    const nonInr = vQvs.find((q) => q.rawCurrency && canonicalCurrency(q.rawCurrency) !== 'INR');
     let fxText: string | null = null;
     if (nonInr) {
       const fx = resolveFx(nonInr.rawCurrency, vt, settings, scenario);
       fxText = fx.text;
       flags.push({
-        label: `Quoted in ${nonInr.rawCurrency.toUpperCase()}`,
+        label: `Quoted in ${canonicalCurrency(nonInr.rawCurrency)}`,
         detail: `${fx.text}. FX risk: final invoice rate may differ.`,
         severity: 'medium',
       });
