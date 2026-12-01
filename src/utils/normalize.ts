@@ -1113,6 +1113,8 @@ export function isCellEligible(c: NormalizedCell | undefined, v: VendorSummary |
   if (f.qualityClearedOnly && !isQualityCleared(v)) return false;
   if (f.excludeSpecDeviations && c.isSpecDeviation) return false;
   if (f.excludeUnconfirmed && c.status === 'needs_review') return false;
+  // A suspected error (e.g. decimal slip) can never win a line until the buyer confirms or overrides it
+  if (c.isOutlier && c.status !== 'confirmed') return false;
   return true;
 }
 

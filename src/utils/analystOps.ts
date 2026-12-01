@@ -286,6 +286,14 @@ function awardResult(
     ...vendorContextNotes(n, new Set(byVendor.keys())),
   ];
   if (a.vendorSet) assumptions.push(`Best vendor combination found: ${a.vendorSet.map(vname).join(' + ')} (all combinations checked).`);
+  const outliersSkipped = lines
+    .flatMap((li) => n.vendors.map((v) => n.cells.get(cellKey(v.vendorId, li.line))))
+    .filter((c): c is NormalizedCell => Boolean(c && c.isOutlier && c.status !== 'confirmed'));
+  if (outliersSkipped.length) {
+    assumptions.push(
+      `Suspected errors excluded from winning until confirmed: ${outliersSkipped.map((c) => `${short(vname(c.vendorId))} L${c.line} (${inr(c.unitPrice)})`).join(', ')}.`
+    );
+  }
   if (inferred.length) assumptions.push(`${inferred.length} winning value(s) are inferred from rules/last year's contract: ${inferred.join(', ')}.`);
   const warnings: string[] = [];
   if (a.uncovered.length) warnings.push(`No eligible price for line(s) ${a.uncovered.join(', ')} — the total excludes them.`);
@@ -860,4 +868,122 @@ export function chartFor(plan: AnalystPlan, results: AnalystOpResult[]): Analyst
   const r = results.find((x) => x.id === plan.chart!.fromOpId) || results.find((x) => x.chart);
   if (!r?.chart) return null;
   return { ...r.chart, title: plan.chart.title || r.chart.title };
+}
+
+// ---------------------------------------------------------------------------
+// Instant summary written by code (shown immediately; the AI write-up replaces it if it arrives in time)
+// ---------------------------------------------------------------------------
+
+const crS = (n: unknown) => (typeof n === 'number' ? `₹${(n / 1e7).toFixed(3)} Cr` : '—');
+const inrS = (n: unknown) => (typeof n === 'number' ? `₹${Math.round(n).toLocaleString('en-IN')}` : '—');
+
+export function quickSummary(results: AnalystOpResult[]): { answer: string; keyNumbers: Array<{ label: string; value: string }> } {
+  const parts: string[] = [];
+  const keys: Array<{ label: string; value: string }> = [];
+  for (const r of results) {
+    if (r.error) {
+      parts.push(`- ${r.label}: could not be calculated (${r.error}).`);
+      continue;
+    }
+    const s = r.summary;
+    switch (r.op) {
+      case 'split_award':
+      case 'single_vendor_award': {
+        const vendors = Object.keys(s)
+          .filter((k) => k.startsWith('value_'))
+          .map((k) => `${k.slice(6)} ${s[`lines_${k.slice(6)}`]} lines (${crS(s[k])})`);
+        parts.push(
+          `**${r.label}:** ${crS(s.total_annual_landed_inr)} per year, ${s.lines_covered} of ${s.lines_total} lines covered${vendors.length ? ` — ${vendors.join(', ')}` : ''}.`
+        );
+        if (keys.length < 4) keys.push({ label: r.label, value: crS(s.total_annual_landed_inr) });
+        break;
+      }
+      case 'compare': {
+        const d = Number(s.difference_inr);
+        const dc = Number(s.difference_common_inr);
+        parts.push(
+          `**${r.label}:** ${crS(s.left_total_inr)} vs ${crS(s.right_total_inr)} — the second is ${inrS(Math.abs(d))} (${Math.abs(Number(s.difference_pct))}%) ${d >= 0 ? 'higher' : 'lower'}.${
+            s.common_lines !== undefined
+              ? ` But this is not like-for-like: on the ${s.common_lines} lines both cover, the second is ${inrS(Math.abs(dc))} (${Math.abs(Number(s.difference_common_pct))}%) ${dc >= 0 ? 'higher' : 'lower'}.`
+              : ''
+          }`
+        );
+        keys.push({
+          label: s.common_lines !== undefined ? 'Difference (like-for-like lines)' : 'Difference',
+          value: `${inrS(Math.abs(s.common_lines !== undefined ? dc : d))} ${(s.common_lines !== undefined ? dc : d) >= 0 ? 'higher' : 'lower'}`,
+        });
+        break;
+      }
+      case 'vendor_summary': {
+        parts.push(`**Quality gate** (eligible for award: ${s.eligible_for_award}):`);
+        for (const row of r.table?.rows || []) {
+          const reasons = String(row[2] || '').split('; ').filter(Boolean).slice(0, 2).join('; ');
+          parts.push(`- **${row[0]}**: ${row[1]}${reasons ? ` — ${reasons}` : ''}`);
+        }
+        keys.push(
+          { label: 'Passing cleanly', value: String(s.vendors_passing_cleanly ?? '—') },
+          { label: 'Passing with warnings', value: String(s.vendors_passing_with_warnings ?? '—') },
+          { label: 'Failing', value: String(s.vendors_failing ?? '—') },
+          { label: 'Unverified', value: String(s.vendors_unverified ?? '—') }
+        );
+        break;
+      }
+      case 'uncertain_values': {
+        parts.push(`**${s.needs_review_total} value(s) need review** and ${s.inferred_total} are inferred. Most important:`);
+        for (const row of (r.table?.rows || []).slice(0, 6)) {
+          parts.push(`- ${row[0]} line ${row[1]} (${row[3]}): ${String(row[5] || '').slice(0, 160)}`);
+        }
+        keys.push({ label: 'Need review', value: String(s.needs_review_total) });
+        break;
+      }
+      case 'source_lookup': {
+        parts.push(`**${s.vendor}** — from their own documents:`);
+        for (const row of (r.table?.rows || []).slice(0, 8)) {
+          parts.push(`- ${row[0]}: ${row[1]}${row[2] ? ` — "${String(row[2]).slice(0, 160)}"` : ''}`);
+        }
+        break;
+      }
+      case 'savings_vs_last_year': {
+        const sv = Number(s.saving_inr);
+        parts.push(
+          `**Versus last year** (${s.lines_compared} comparable lines): ${crS(s.last_year_annual_inr)} last year vs ${crS(s.new_award_annual_inr)} now — ${sv >= 0 ? 'saving' : 'increase of'} ${inrS(Math.abs(sv))} (${Math.abs(Number(s.saving_pct))}%).`
+        );
+        keys.push({ label: sv >= 0 ? 'Saving' : 'Increase', value: inrS(Math.abs(sv)) });
+        break;
+      }
+      case 'clarification_items': {
+        const byVendor = new Map<string, number>();
+        for (const row of r.table?.rows || []) byVendor.set(String(row[0]), (byVendor.get(String(row[0])) || 0) + 1);
+        parts.push(`**Open questions per vendor:** ${Array.from(byVendor).map(([v, n]) => `${v} (${n})`).join(', ')}. Full list in the table below.`);
+        break;
+      }
+      case 'line_comparison':
+        parts.push(`**${r.label}:** ${s.lines} line(s) × ${s.vendors} vendor(s), ${s.metric}. See the table and chart below.`);
+        break;
+      case 'questionnaire':
+        parts.push(`**Questionnaire answers** for each vendor are in the table below (pass / fail / warning per question).`);
+        break;
+    }
+  }
+  for (const r of results) for (const w of r.warnings.slice(0, 2)) parts.push(`- ⚠ ${w}`);
+  return { answer: parts.join('\n'), keyNumbers: keys.slice(0, 4) };
+}
+
+/** Plain clarification emails written by code (used if the AI write-up isn't available). */
+export function quickEmails(results: AnalystOpResult[], rfxId: string, buyerName: string, replyBy: string) {
+  const r = results.find((x) => x.op === 'clarification_items');
+  if (!r?.table) return [];
+  const byVendor = new Map<string, string[]>();
+  for (const row of r.table.rows) {
+    const list = byVendor.get(String(row[0])) || [];
+    list.push(`${row[1]}: ${row[2]}`);
+    byVendor.set(String(row[0]), list);
+  }
+  return Array.from(byVendor).map(([vendorName, items]) => ({
+    vendorName,
+    subject: `Clarifications needed — ${rfxId}`,
+    body: `Dear ${vendorName} team,\n\nThank you for your response to ${rfxId}. To complete our evaluation, please clarify the following:\n\n${items
+      .map((it, i) => `${i + 1}. ${it}`)
+      .join('\n')}\n\nWe would appreciate your reply by ${replyBy}.\n\nRegards,\n${buyerName || 'Category Buyer'}`,
+  }));
 }
