@@ -349,6 +349,12 @@ function awardResult(
   };
 }
 
+function toNumSafe(v: unknown): number | null {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  const m = String(v ?? '').replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
+  return m ? Number(m[0]) : null;
+}
+
 function findVendor(n: NormalizationResult, idOrName: string | undefined): VendorSummary | undefined {
   if (!idOrName) return undefined;
   const t = idOrName.toLowerCase();
@@ -791,6 +797,23 @@ function runOp(
           }
           rows.push([v.name, item, ask, why.slice(0, 200)]);
         }
+        const vtv = env.vendorTerms.find((t) => t.vendorId === v.vendorId);
+        for (const sd of vtv?.specDeviations || []) {
+          const ln = sd.rfxLine !== null && sd.rfxLine !== undefined ? Number(sd.rfxLine) : null;
+          if (ln !== null && devLines.includes(ln)) continue;
+          if (/(?:as per|same as|conforms? to)\s+(?:the\s+)?(?:rfq|rfx|spec)/i.test(sd.description || '') || !sd.description) continue;
+          if (ln !== null) {
+            devLines.push(ln);
+          } else {
+            rows.push([
+              v.name,
+              'Specification',
+              `Your offer notes: "${sd.description.slice(0, 160)}". Please confirm whether you can supply exactly as specified in our RFx, and at what price.`,
+              'Spec deviation (no line number)',
+            ]);
+          }
+        }
+        devLines.sort((a, b) => a - b);
         if (devLines.length) {
           rows.push([
             v.name,
@@ -799,9 +822,21 @@ function runOp(
             'Spec deviation',
           ]);
         }
+        // Ask for the vendor's own freight figure whenever their terms don't give one — even if the buyer has
+        // entered an assumption in Settings (an assumption is not a quote).
+        const fr = vtv?.freight;
+        const frText = `${fr?.sourceSnippet || ''}`;
+        const vendorGaveFreightFigure =
+          !!fr &&
+          (fr.basis === 'included' ||
+            ((fr.basis === 'percent_estimate' || fr.basis === 'per_kg') && toNumSafe(fr.value) !== null) ||
+            /\d+(?:\.\d+)?\s*%|(?:rs\.?|₹|inr)\s*\d+(?:\.\d+)?\s*(?:\/|per)\s*kg/i.test(frText));
+        if (!vendorGaveFreightFigure && !v.usesPreviousContract) {
+          rows.push([v.name, 'Freight', 'Please give us a freight estimate for delivery to our Chakan plant (₹ per kg, or % of order value).', fr ? `Vendor terms: ${fr.basis}` : 'No freight terms']);
+        }
         for (const f of v.flags) {
           const L = f.label;
-          if (/freight unknown/i.test(L)) rows.push([v.name, 'Freight', 'Please give us a freight estimate for delivery to our Chakan plant (₹ per kg, or % of order value).', f.detail]);
+          if (/freight unknown/i.test(L)) continue;
           else if (/missing document/i.test(L)) rows.push([v.name, 'Missing attachment', `Your email mentions "${f.detail.split(' — ')[0]}" but it was not attached. Please send it.`, f.detail]);
           else if (/validity expired/i.test(L)) rows.push([v.name, 'Quote validity', 'The validity of your quotation has lapsed. Please confirm your prices remain valid for at least 90 days.', f.detail]);
           else if (/^payment/i.test(L)) rows.push([v.name, 'Payment terms', `Our RFx asks for ${rfxPay || 'the stated payment terms'}. Please confirm whether you can accept these terms.`, f.detail]);
@@ -810,10 +845,21 @@ function runOp(
         for (const reason of v.gate && v.gate.status !== 'PASS' ? v.gate.reasons : []) {
           const r = reason.replace(/^Q\d+:\s*/i, '');
           let ask: string | null = null;
+          if (/no questionnaire|not provided any|no .*supporting certificates/i.test(r) && !/^Q\d/i.test(reason)) {
+            rows.push([v.name, 'Quality documents', 'Please complete and return the supplier quality questionnaire from our RFx.', reason]);
+            rows.push([v.name, 'Quality documents', 'Please send a copy of your current ISO 9001 certificate.', reason]);
+            rows.push([v.name, 'Quality documents', 'Please confirm whether you have an in-house BCT/ECT/burst testing lab.', reason]);
+            rows.push([v.name, 'Quality documents', 'Please share your customer rejection rate for the last 12 months (in ppm).', reason]);
+            continue;
+          }
           if (/^Q1/i.test(reason)) {
-            if (/expired/i.test(r)) ask = 'Your ISO 9001 certificate appears to have expired. Please send your renewed certificate.';
-            else if (/expires during/i.test(r)) ask = 'Your ISO 9001 certificate expires during the contract period. Please share your renewal plan or a renewed certificate.';
-            else ask = 'Please send a copy of your current ISO 9001 certificate.';
+            if (/expired (?:on|before)|has expired|already expired/i.test(r) || (/expired/i.test(r) && !/expires|expiring|valid on contract start/i.test(r))) {
+              ask = 'Your ISO 9001 certificate appears to have expired. Please send your renewed certificate.';
+            } else if (/expires|expiring|mid-contract|during (?:the )?contract|before (?:the )?contract end/i.test(r)) {
+              ask = 'Your ISO 9001 certificate expires during the contract period. Please share your renewal plan or the renewed certificate when available.';
+            } else {
+              ask = 'Please send a copy of your current ISO 9001 certificate.';
+            }
           } else if (/^Q2/i.test(reason)) {
             ask = /fail|no in-house/i.test(r)
               ? 'Our RFx requires an in-house BCT/ECT testing lab. Please confirm your testing arrangements.'
@@ -822,6 +868,8 @@ function runOp(
             ask = /exceed|fail/i.test(r)
               ? 'Your stated rejection rate is above our 5,000 ppm limit. Please share your current figure and improvement plan.'
               : 'Please share your customer rejection rate for the last 12 months (in ppm).';
+          } else if (/^Q(?:[4-9]|1[01])/i.test(reason) && !/stale|last year/i.test(r)) {
+            ask = null;
           } else if (/stale|last year/i.test(r)) {
             ask = 'Please send an updated quality questionnaire for this RFx (we only have last year\'s answers).';
           }
