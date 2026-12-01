@@ -9,6 +9,7 @@ import {
   Send,
   Settings,
   Sparkles,
+  Wand2,
 } from 'lucide-react';
 import { DEMO_WORKSPACE_ID, testConnection } from './firebase';
 import { subscribeWorkspace } from './services/firestoreService';
@@ -41,6 +42,7 @@ import { SettingsPage } from './components/SettingsPage';
 import { ReviewQueuePage, buildReviewQueue } from './components/ReviewQueuePage';
 import { AccuracyCheck } from './components/AccuracyCheck';
 import { AnalystPage } from './components/AnalystPage';
+import { CopilotPage } from './components/CopilotPage';
 import { normalizeAll, type HistoricalContractInput, type NormalizeInput } from './utils/normalize';
 import { extractContractItemRows } from './utils/parsers';
 
@@ -51,6 +53,7 @@ const NAV_ITEMS: Array<{
   comingNext?: boolean;
 }> = [
   { id: 'rfx', label: 'RFx', icon: FileText },
+  { id: 'rfx_copilot', label: 'RFx Co-pilot', icon: Wand2 },
   { id: 'historical_data', label: 'Historical Data', icon: Database },
   { id: 'outbox', label: 'Outbox', icon: Send },
   { id: 'inbox', label: 'Inbox', icon: Inbox },
@@ -285,7 +288,7 @@ function WorkspaceShell() {
         </header>
 
         {/* Page Viewport */}
-        <main className={`flex-1 p-6 w-full ${activeNav === 'comparison' || activeNav === 'review_queue' ? 'max-w-none' : 'max-w-[1320px]'}`}>
+        <main className={`flex-1 p-6 w-full ${activeNav === 'comparison' || activeNav === 'review_queue' || activeNav === 'rfx_copilot' ? 'max-w-none' : 'max-w-[1320px]'}`}>
           {activeNav === 'rfx' && (
             <RfxPage
               ownerUid={DEMO_WORKSPACE_ID}
@@ -293,6 +296,8 @@ function WorkspaceShell() {
               questionnaireAnswers={questionnaireAnswers}
             />
           )}
+
+          {activeNav === 'rfx_copilot' && <CopilotPage activeRfx={activeRfx} />}
 
           {activeNav === 'historical_data' && (
             <HistoricalDataPage

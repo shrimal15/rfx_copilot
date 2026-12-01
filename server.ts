@@ -9,6 +9,7 @@ import {
   StepError,
 } from './server/extractJob.ts';
 import { narrateAnalystResults, planAnalystQuestion } from './server/analystService.ts';
+import { copilotTurn } from './server/copilotService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -150,6 +151,30 @@ async function startServer() {
       res.status(typeof status === 'number' && status >= 400 && status < 600 ? status : 500).json({
         error: err instanceof Error ? err.message : 'Analyst narration failed.',
         step: 'analyst_narrate',
+      });
+    }
+  });
+
+  // RFx co-pilot: updates the draft RFx and asks clarifying questions
+  app.post('/api/copilot/turn', async (req, res) => {
+    try {
+      const body = req.body as { messages?: unknown; draft?: unknown; readinessIssues?: unknown } | undefined;
+      const messages = Array.isArray(body?.messages) ? (body!.messages as Array<{ role: 'user' | 'assistant'; text: string }>) : [];
+      if (messages.length === 0) {
+        res.status(400).json({ error: 'messages are required', step: 'validate_request' });
+        return;
+      }
+      const result = await copilotTurn({
+        messages,
+        draft: (body?.draft as never) || null,
+        readinessIssues: Array.isArray(body?.readinessIssues) ? (body!.readinessIssues as string[]) : [],
+      });
+      res.json(result);
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      res.status(typeof status === 'number' && status >= 400 && status < 600 ? status : 500).json({
+        error: err instanceof Error ? err.message : 'Co-pilot failed.',
+        step: 'copilot_turn',
       });
     }
   });

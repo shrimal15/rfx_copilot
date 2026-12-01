@@ -423,6 +423,8 @@ function runOp(
         return `L${l}: ${c?.status === 'not_quoted' ? 'not quoted' : c?.reviewReasons[0] || (c?.landed === null ? 'no landed cost' : c?.status || '—')}`;
       });
       if (missing.length) {
+        // One clear warning instead of two overlapping ones
+        res.warnings = res.warnings.filter((w) => !/^No eligible price for line/.test(w));
         res.warnings.unshift(
           `${v.name} can supply only ${lines.length - a.uncovered.length} of ${lines.length} lines; the total excludes: ${missing.join(' · ')}.`
         );

@@ -419,6 +419,7 @@ export interface AuditLogEntryDoc {
 
 export type NavSection =
   | 'rfx'
+  | 'rfx_copilot'
   | 'historical_data'
   | 'outbox'
   | 'inbox'

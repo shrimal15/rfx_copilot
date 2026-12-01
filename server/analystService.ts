@@ -13,7 +13,7 @@ const FAST_MODEL = 'gemini-3.1-flash-lite';
 // Override with ANALYST_MODELS="model-a,model-b" if your account lists different names.
 const EXTRA_MODELS = ['gemini-3.8-flash', 'gemini-3.6-flash'];
 const ENV_MODELS = (process.env.ANALYST_MODELS || '').split(',').map((m) => m.trim()).filter(Boolean);
-const PLAN_MODELS = ENV_MODELS.length ? ENV_MODELS : [MODEL, ...EXTRA_MODELS, FAST_MODEL];
+export const PLAN_MODELS = ENV_MODELS.length ? ENV_MODELS : [MODEL, ...EXTRA_MODELS, FAST_MODEL];
 const NARRATE_MODELS = ENV_MODELS.length ? ENV_MODELS : [FAST_MODEL, ...EXTRA_MODELS, MODEL];
 
 function isModelMissing(err: unknown): boolean {
@@ -39,11 +39,13 @@ function isRetryable(err: unknown): boolean {
   );
 }
 
-async function callJson<T>(
+export async function callJson<T>(
   prompt: string,
   schema: Schema,
-  opts: { models: string[]; lowThinking?: boolean }
+  opts: { models: string[]; lowThinking?: boolean; budgetMs?: number }
 ): Promise<{ data: T; model: string }> {
+  const deadline = Date.now() + (opts.budgetMs ?? 45000);
+  const remaining = () => deadline - Date.now();
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     const err = new Error('GEMINI_API_KEY is not configured on the server.') as Error & { status?: number };
@@ -57,8 +59,9 @@ async function callJson<T>(
     let lastErr: unknown = null;
     for (let i = 0; i < 2; i++) {
       try {
+        if (remaining() < 3000) throw Object.assign(new Error('time budget exhausted'), { status: 503 });
         const config: Record<string, unknown> = {
-          abortSignal: AbortSignal.timeout(TIMEOUT_MS),
+          abortSignal: AbortSignal.timeout(Math.min(TIMEOUT_MS, remaining())),
           responseMimeType: 'application/json',
           responseSchema: schema,
           temperature: 0.1,
@@ -92,8 +95,8 @@ async function callJson<T>(
         return { data: JSON.parse(text) as T, model };
       } catch (err) {
         lastErr = err;
-        if (isRetryable(err) && i < 1) {
-          await sleep(2500);
+        if (isRetryable(err) && i < 1 && remaining() > 8000) {
+          await sleep(2000);
           continue;
         }
         throw err;
@@ -104,6 +107,7 @@ async function callJson<T>(
 
   let lastErr: unknown = null;
   for (const model of opts.models) {
+    if (remaining() < 3000) break;
     try {
       return await attempt(model);
     } catch (err) {
@@ -239,7 +243,7 @@ ${history.slice(-6).map((h) => `${h.role.toUpperCase()}: ${h.text.slice(0, 600)}
 
 BUYER QUESTION: ${question}`;
 
-  const { data, model } = await callJson<AnalystPlan>(prompt, planSchema, { models: PLAN_MODELS, lowThinking: true });
+  const { data, model } = await callJson<AnalystPlan>(prompt, planSchema, { models: PLAN_MODELS, lowThinking: true, budgetMs: 45000 });
   const plan: AnalystPlan = {
     intent: data.intent || '',
     clarifyingQuestion: data.clarifyingQuestion || null,
@@ -326,7 +330,7 @@ BUYER QUESTION: ${question}
 RESULTS (JSON):
 ${JSON.stringify(results).slice(0, 60000)}`;
 
-  const { data, model } = await callJson<AnalystNarration>(prompt, narrationSchema, { models: NARRATE_MODELS, lowThinking: true });
+  const { data, model } = await callJson<AnalystNarration>(prompt, narrationSchema, { models: NARRATE_MODELS, lowThinking: true, budgetMs: 30000 });
   return {
     narration: {
       answer: data.answer || '',
