@@ -349,6 +349,14 @@ export function AnalystPage({ rfx, normalization, normalizeInput, vendorTerms, q
               m={m}
               entityOrder={entityOrder}
               onFollowUp={ask}
+              onRetry={() => {
+                const idx = messages.findIndex((x) => x.id === m.id);
+                const q = messages[idx - 1]?.text;
+                if (q) {
+                  setMessages((prev) => prev.filter((x) => x.id !== m.id && x.id !== messages[idx - 1].id));
+                  ask(q);
+                }
+              }}
               onExportAward={(r) =>
                 exportAwardRecommendation({
                   rfx,
@@ -397,11 +405,13 @@ function AssistantMessage({
   entityOrder,
   onFollowUp,
   onExportAward,
+  onRetry,
 }: {
   m: ChatMessage;
   entityOrder: string[];
   onFollowUp: (q: string) => void;
   onExportAward: (r: AnalystOpResult) => void;
+  onRetry?: () => void;
 }) {
   const [copied, setCopied] = useState<number | null>(null);
   const awardResult = m.results?.find((r) => r.award && (r.op === 'split_award' || r.op === 'single_vendor_award'));
@@ -419,8 +429,17 @@ function AssistantMessage({
   }
   if (m.status === 'error') {
     return (
-      <div className="px-3 py-2 text-xs bg-red-50 border border-red-200 text-red-800 rounded">
-        Something went wrong: {m.error}
+      <div className="px-3 py-2 text-xs bg-red-50 border border-red-200 text-red-800 rounded flex flex-wrap items-center justify-between gap-2">
+        <span>
+          {/busy|high demand|unavailable|503|429/i.test(m.error || '')
+            ? "Gemini is busy right now (Google-side, temporary). Nothing is wrong with your data — wait a moment and retry."
+            : `Something went wrong: ${m.error}`}
+        </span>
+        {onRetry && (
+          <button type="button" onClick={onRetry} className="px-2.5 py-1 font-medium text-red-800 bg-white border border-red-300 rounded hover:bg-red-100">
+            Retry
+          </button>
+        )}
       </div>
     );
   }

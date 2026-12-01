@@ -9,6 +9,18 @@ import type { AnalystContext, AnalystNarration, AnalystPlan } from '../src/types
 
 const MODEL = 'gemini-4-hydrogen';
 const FAST_MODEL = 'gemini-3.1-flash-lite';
+// Free-tier fallbacks tried in order when a model is busy (503/429). Unknown model IDs are skipped.
+// Override with ANALYST_MODELS="model-a,model-b" if your account lists different names.
+const EXTRA_MODELS = ['gemini-3.8-flash', 'gemini-3.6-flash'];
+const ENV_MODELS = (process.env.ANALYST_MODELS || '').split(',').map((m) => m.trim()).filter(Boolean);
+const PLAN_MODELS = ENV_MODELS.length ? ENV_MODELS : [MODEL, ...EXTRA_MODELS, FAST_MODEL];
+const NARRATE_MODELS = ENV_MODELS.length ? ENV_MODELS : [FAST_MODEL, ...EXTRA_MODELS, MODEL];
+
+function isModelMissing(err: unknown): boolean {
+  const e = err as { status?: number; code?: number; message?: string };
+  const msg = String(e?.message || err).toLowerCase();
+  return e?.status === 404 || e?.code === 404 || /not found|is not supported|unknown model|does not exist|404/.test(msg);
+}
 const TIMEOUT_MS = 25000;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -81,7 +93,7 @@ async function callJson<T>(
       } catch (err) {
         lastErr = err;
         if (isRetryable(err) && i < 1) {
-          await sleep(1200);
+          await sleep(2500);
           continue;
         }
         throw err;
@@ -96,10 +108,15 @@ async function callJson<T>(
       return await attempt(model);
     } catch (err) {
       lastErr = err;
-      if (!isRetryable(err)) throw err;
+      if (!isRetryable(err) && !isModelMissing(err)) throw err;
     }
   }
-  throw lastErr;
+  const e = new Error(
+    'Gemini is busy right now (high demand on all available models). This is temporary on Google\'s side — wait a minute and press Retry.'
+  ) as Error & { status?: number };
+  e.status = 503;
+  console.error('Analyst: all models failed', lastErr);
+  throw e;
 }
 
 // ---------------------------------------------------------------------------
@@ -222,7 +239,7 @@ ${history.slice(-6).map((h) => `${h.role.toUpperCase()}: ${h.text.slice(0, 600)}
 
 BUYER QUESTION: ${question}`;
 
-  const { data, model } = await callJson<AnalystPlan>(prompt, planSchema, { models: [MODEL, FAST_MODEL], lowThinking: true });
+  const { data, model } = await callJson<AnalystPlan>(prompt, planSchema, { models: PLAN_MODELS, lowThinking: true });
   const plan: AnalystPlan = {
     intent: data.intent || '',
     clarifyingQuestion: data.clarifyingQuestion || null,
@@ -309,7 +326,7 @@ BUYER QUESTION: ${question}
 RESULTS (JSON):
 ${JSON.stringify(results).slice(0, 60000)}`;
 
-  const { data, model } = await callJson<AnalystNarration>(prompt, narrationSchema, { models: [FAST_MODEL, MODEL], lowThinking: true });
+  const { data, model } = await callJson<AnalystNarration>(prompt, narrationSchema, { models: NARRATE_MODELS, lowThinking: true });
   return {
     narration: {
       answer: data.answer || '',
