@@ -745,30 +745,94 @@ function runOp(
     case 'clarification_items': {
       const vs = n.vendors.filter((v) => v.hasResponse && (!p.vendorIds?.length || p.vendorIds.includes(v.vendorId)) && (!p.vendorId || findVendor(n, p.vendorId)?.vendorId === v.vendorId));
       const rows: Array<Array<string | number | null>> = [];
+      const rfxPay = n.lineItems.length ? env.baseInput.rfx?.terms?.payment || '' : '';
       for (const v of vs) {
+        const devLines: number[] = [];
         for (const li of n.lineItems) {
           const c = n.cells.get(cellKey(v.vendorId, li.line));
           if (!c) continue;
-          if (c.status === 'not_quoted') rows.push([v.name, `Line ${li.line} (${li.itemCode} ${li.description})`, 'Not quoted — please quote or confirm not supplied']);
-          else if (c.status === 'needs_review') rows.push([v.name, `Line ${li.line} (${li.itemCode} ${li.description})`, c.reviewReasons.join(' ') || 'Please confirm the price']);
+          const item = `Line ${li.line} (${li.itemCode} ${li.description})`;
+          if (c.isSpecDeviation) devLines.push(li.line);
+          if (c.status === 'not_quoted') {
+            rows.push([v.name, item, 'Not quoted — please quote a price, or confirm you will not supply this item.', 'Not quoted']);
+            continue;
+          }
+          if (c.status !== 'needs_review') continue;
+          const why = c.reviewReasons.join(' ');
+          const quoted = c.qv?.rawPriceText && c.qv.rawPriceText !== '—' ? c.qv.rawPriceText : null;
+          let ask: string;
+          if (c.isOutlier) {
+            ask = `Your quoted price${quoted ? ` (${quoted})` : ''} looks very different from the market for this item. Please confirm the correct price.`;
+          } else if (/new item|not in last year/i.test(why)) {
+            ask = `This item was not covered by last year's rates. Please quote a price${Number(li.colours) > 0 ? ` including ${li.colours}-colour printing` : ''}.`;
+          } else if (/printing/i.test(why)) {
+            ask = `Please confirm the price including ${li.colours}-colour printing.`;
+          } else if (c.flags.some((f) => /handwritten|correction/i.test(f))) {
+            ask = `Your document shows a handwritten correction for this price${quoted ? ` (${quoted})` : ''}. Please confirm the final price in writing.`;
+          } else if (c.flags.some((f) => /stain|blur|obscur|illegible/i.test(f)) || /obscur|stain|blur|unclear|illegible|partly/i.test(why)) {
+            ask = `We could not read this price clearly in your document${quoted ? ` (it appears to be ${quoted})` : ''}. Please confirm it.`;
+          } else if (/slab|tier/i.test(why)) {
+            ask = 'Please confirm which quantity slab applies at our monthly release volume.';
+          } else if (/more than one price/i.test(why)) {
+            ask = 'We found more than one price for this item in your quotation. Please confirm which one applies.';
+          } else {
+            ask = `Please confirm the price for this item${quoted ? ` (we read ${quoted})` : ''}.`;
+          }
+          rows.push([v.name, item, ask, why.slice(0, 200)]);
+        }
+        if (devLines.length) {
+          rows.push([
+            v.name,
+            `Specification on line${devLines.length > 1 ? 's' : ''} ${devLines.join(', ')}`,
+            'Your offer differs from the specification in our RFx. Please confirm whether you can supply exactly as specified, and at what price.',
+            'Spec deviation',
+          ]);
         }
         for (const f of v.flags) {
-          if (/missing document|freight unknown|validity expired|payment|late|spec deviation|msme|relies on last year/i.test(f.label)) {
-            rows.push([v.name, f.label, f.detail]);
-          }
+          const L = f.label;
+          if (/freight unknown/i.test(L)) rows.push([v.name, 'Freight', 'Please give us a freight estimate for delivery to our Chakan plant (₹ per kg, or % of order value).', f.detail]);
+          else if (/missing document/i.test(L)) rows.push([v.name, 'Missing attachment', `Your email mentions "${f.detail.split(' — ')[0]}" but it was not attached. Please send it.`, f.detail]);
+          else if (/validity expired/i.test(L)) rows.push([v.name, 'Quote validity', 'The validity of your quotation has lapsed. Please confirm your prices remain valid for at least 90 days.', f.detail]);
+          else if (/^payment/i.test(L)) rows.push([v.name, 'Payment terms', `Our RFx asks for ${rfxPay || 'the stated payment terms'}. Please confirm whether you can accept these terms.`, f.detail]);
+          else if (/last year/i.test(L) && !/freight/i.test(L)) rows.push([v.name, 'Pricing basis', 'You referred to last year\'s rates for some items. Please confirm those rates still apply for the full contract period.', f.detail]);
         }
-        if (v.gate && v.gate.status !== 'PASS') {
-          for (const r of v.gate.reasons) rows.push([v.name, `Quality gate ${v.gate.status}`, r]);
+        for (const reason of v.gate && v.gate.status !== 'PASS' ? v.gate.reasons : []) {
+          const r = reason.replace(/^Q\d+:\s*/i, '');
+          let ask: string | null = null;
+          if (/^Q1/i.test(reason)) {
+            if (/expired/i.test(r)) ask = 'Your ISO 9001 certificate appears to have expired. Please send your renewed certificate.';
+            else if (/expires during/i.test(r)) ask = 'Your ISO 9001 certificate expires during the contract period. Please share your renewal plan or a renewed certificate.';
+            else ask = 'Please send a copy of your current ISO 9001 certificate.';
+          } else if (/^Q2/i.test(reason)) {
+            ask = /fail|no in-house/i.test(r)
+              ? 'Our RFx requires an in-house BCT/ECT testing lab. Please confirm your testing arrangements.'
+              : 'Please confirm whether you have an in-house BCT/ECT/burst testing lab.';
+          } else if (/^Q3/i.test(reason)) {
+            ask = /exceed|fail/i.test(r)
+              ? 'Your stated rejection rate is above our 5,000 ppm limit. Please share your current figure and improvement plan.'
+              : 'Please share your customer rejection rate for the last 12 months (in ppm).';
+          } else if (/stale|last year/i.test(r)) {
+            ask = 'Please send an updated quality questionnaire for this RFx (we only have last year\'s answers).';
+          }
+          if (ask) rows.push([v.name, 'Quality documents', ask, reason]);
         }
       }
+      // de-duplicate identical asks per vendor
+      const seen = new Set<string>();
+      const deduped = rows.filter((row) => {
+        const k = `${row[0]}|${row[1]}|${row[2]}`;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
       return {
         id: op.id,
         op: op.op,
         label: op.label,
         params: p,
-        summary: Object.fromEntries(vs.map((v) => [`issues_${short(v.name)}`, rows.filter((r) => r[0] === v.name).length])),
-        table: { columns: ['Vendor', 'Item', 'What to ask'], rows },
-        assumptions: ['Issues come from the review queue, vendor flags and quality-gate reasons — the same data the buyer sees.'],
+        summary: Object.fromEntries(vs.map((v) => [`issues_${short(v.name)}`, deduped.filter((r) => r[0] === v.name).length])),
+        table: { columns: ['Vendor', 'Item', 'Question for the vendor', 'Internal note'], rows: deduped },
+        assumptions: ['Questions come from the review queue, vendor flags and quality-gate reasons. Internal notes (e.g. late submission, MSME status) are not sent to vendors.'],
         warnings: [],
       };
     }
@@ -969,21 +1033,39 @@ export function quickSummary(results: AnalystOpResult[]): { answer: string; keyN
   return { answer: parts.join('\n'), keyNumbers: keys.slice(0, 4) };
 }
 
-/** Plain clarification emails written by code (used if the AI write-up isn't available). */
+/**
+ * Clarification emails built by code from the complete issue list (never summarised away by AI).
+ * Grouped into prices to confirm, lines not quoted, and documents / compliance.
+ */
 export function quickEmails(results: AnalystOpResult[], rfxId: string, buyerName: string, replyBy: string) {
   const r = results.find((x) => x.op === 'clarification_items');
   if (!r?.table) return [];
-  const byVendor = new Map<string, string[]>();
+  const byVendor = new Map<string, { prices: string[]; notQuoted: string[]; other: string[] }>();
   for (const row of r.table.rows) {
-    const list = byVendor.get(String(row[0])) || [];
-    list.push(`${row[1]}: ${row[2]}`);
-    byVendor.set(String(row[0]), list);
+    const vendor = String(row[0]);
+    const item = String(row[1] || '');
+    const ask = String(row[2] || '');
+    const g = byVendor.get(vendor) || { prices: [], notQuoted: [], other: [] };
+    if (/^line \d+/i.test(item) && /^not quoted/i.test(ask)) g.notQuoted.push(item);
+    else if (/^line \d+/i.test(item)) g.prices.push(`${item}: ${ask}`);
+    else g.other.push(`${item}: ${ask}`);
+    byVendor.set(vendor, g);
   }
-  return Array.from(byVendor).map(([vendorName, items]) => ({
-    vendorName,
-    subject: `Clarifications needed — ${rfxId}`,
-    body: `Dear ${vendorName} team,\n\nThank you for your response to ${rfxId}. To complete our evaluation, please clarify the following:\n\n${items
-      .map((it, i) => `${i + 1}. ${it}`)
-      .join('\n')}\n\nWe would appreciate your reply by ${replyBy}.\n\nRegards,\n${buyerName || 'Category Buyer'}`,
-  }));
+  const section = (title: string, items: string[], start: number) =>
+    items.length ? `${title}\n${items.map((it, i) => `${start + i}. ${it}`).join('\n')}\n` : '';
+  return Array.from(byVendor).map(([vendorName, g]) => {
+    let n = 1;
+    const a = section('Prices to confirm', g.prices, n);
+    n += g.prices.length;
+    const b = section('Items not quoted (please quote, or confirm you will not supply)', g.notQuoted, n);
+    n += g.notQuoted.length;
+    const c = section('Terms and documents', g.other, n);
+    return {
+      vendorName,
+      subject: `Clarifications needed — ${rfxId}`,
+      body: `Dear ${vendorName} team,\n\nThank you for your quotation against ${rfxId}. Before we can complete our evaluation, please help us with the following:\n\n${[a, b, c]
+        .filter(Boolean)
+        .join('\n')}\nWe would appreciate your reply by ${replyBy}. Please reply to this email with any documents attached.\n\nRegards,\n${buyerName || 'Category Buyer'}`,
+    };
+  });
 }

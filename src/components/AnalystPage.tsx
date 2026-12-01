@@ -26,6 +26,8 @@ import {
   chartFor,
   compactResultsForNarration,
   executePlan,
+  quickEmails,
+  quickSummary,
   verifyNumbers,
 } from '../utils/analystOps';
 import { exportAwardRecommendation, exportTableToExcel } from '../utils/exportExcel';
@@ -53,6 +55,7 @@ interface ChatMessage {
   models?: string[];
   error?: string;
   startedAt?: number;
+  summaryByCode?: boolean;
   timings?: { plan?: number; calc?: number; write?: number };
 }
 
@@ -88,36 +91,47 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
 
 /** Tiny renderer for the narration: paragraphs, "- " bullets and **bold**. */
 function RichText({ text }: { text: string }) {
-  const blocks = text.split(/\n{2,}/);
+  // AI sometimes writes bullets inline ("… • A • B"); put each on its own line
+  const normalized = text.replace(/\s+•\s+/g, '\n- ').replace(/^•\s+/, '- ');
   const inline = (s: string) =>
     s.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
       part.startsWith('**') && part.endsWith('**') ? <strong key={i}>{part.slice(2, -2)}</strong> : <span key={i}>{part}</span>
     );
+  // Group consecutive bullet lines into lists; everything else becomes paragraphs
+  const groups: Array<{ list: boolean; lines: string[] }> = [];
+  for (const raw of normalized.split('\n')) {
+    const line = raw.trim();
+    if (!line) {
+      groups.push({ list: false, lines: [] });
+      continue;
+    }
+    const isBullet = /^([-•*]|\d+\.)\s+/.test(line);
+    const last = groups[groups.length - 1];
+    if (last && last.list === isBullet && last.lines.length > 0) last.lines.push(line);
+    else groups.push({ list: isBullet, lines: [line] });
+  }
   return (
     <div className="space-y-2 text-[13px] leading-relaxed text-slate-800">
-      {blocks.map((b, bi) => {
-        const lines = b.split('\n').filter((l) => l.trim());
-        const isList = lines.length > 0 && lines.every((l) => /^\s*([-•*]|\d+\.)\s+/.test(l));
-        if (isList) {
-          return (
-            <ul key={bi} className="list-disc pl-5 space-y-1">
-              {lines.map((l, li) => (
-                <li key={li}>{inline(l.replace(/^\s*([-•*]|\d+\.)\s+/, ''))}</li>
+      {groups
+        .filter((g) => g.lines.length > 0)
+        .map((g, gi) =>
+          g.list ? (
+            <ul key={gi} className="list-disc pl-5 space-y-1">
+              {g.lines.map((l, li) => (
+                <li key={li}>{inline(l.replace(/^([-•*]|\d+\.)\s+/, ''))}</li>
               ))}
             </ul>
-          );
-        }
-        return (
-          <p key={bi}>
-            {lines.map((l, li) => (
-              <span key={li}>
-                {inline(l)}
-                {li < lines.length - 1 && <br />}
-              </span>
-            ))}
-          </p>
-        );
-      })}
+          ) : (
+            <p key={gi}>
+              {g.lines.map((l, li) => (
+                <span key={li}>
+                  {inline(l)}
+                  {li < g.lines.length - 1 && <br />}
+                </span>
+              ))}
+            </p>
+          )
+        )}
     </div>
   );
 }
@@ -128,8 +142,8 @@ function cellText(v: string | number | null): string {
   return v;
 }
 
-function ResultBlock({ r }: { r: AnalystOpResult }) {
-  const [open, setOpen] = useState(false);
+function ResultBlock({ r, defaultOpen = false }: { r: AnalystOpResult; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
   return (
     <div className="border border-slate-200 rounded">
       <button type="button" onClick={() => setOpen((o) => !o)} className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs bg-slate-50 hover:bg-slate-100">
@@ -261,7 +275,31 @@ export function AnalystPage({ rfx, normalization, normalizeInput, vendorTerms, q
       });
       const chart = chartFor(plan, results);
       const tCalc = Date.now();
-      update(aId, { status: 'writing', results, chart, timings: { plan: tPlan - t0, calc: tCalc - tPlan } });
+      // Instant answer written by code — shown immediately and kept if the AI write-up is slow or unavailable
+      const quick = quickSummary(results);
+      const replyBy = (() => {
+        const d = new Date();
+        let n = 0;
+        while (n < 3) {
+          d.setDate(d.getDate() + 1);
+          if (d.getDay() !== 0 && d.getDay() !== 6) n++;
+        }
+        return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).replace(/ /g, '-');
+      })();
+      const quickNarration: AnalystNarration = {
+        answer: quick.answer,
+        keyNumbers: quick.keyNumbers,
+        followUps: [],
+        clarificationEmails: quickEmails(results, rfx.rfxId, rfx.buyer?.buyerName || '', replyBy),
+      };
+      update(aId, {
+        status: 'writing',
+        results,
+        chart,
+        narration: quickNarration,
+        check: verifyNumbers(`${quick.answer}\n${quick.keyNumbers.map((k) => k.value).join('\n')}`, results),
+        timings: { plan: tPlan - t0, calc: tCalc - tPlan },
+      });
 
       // 3) Narrate (AI writes around the computed results), then 4) verify every figure
       try {
@@ -275,17 +313,15 @@ export function AnalystPage({ rfx, normalization, normalizeInput, vendorTerms, q
         const check = verifyNumbers(checkText, results);
         update(aId, {
           status: 'done',
-          narration: narr.narration,
+          // Emails always come from the complete issue list (code), not the AI's shortened version
+          narration: { ...narr.narration, clarificationEmails: quickNarration.clarificationEmails },
           check,
           models: [planRes.model, narr.model],
           timings: { plan: tPlan - t0, calc: tCalc - tPlan, write: Date.now() - tCalc },
         });
-      } catch (e) {
-        update(aId, {
-          status: 'done',
-          text: `The calculations below are complete, but the written summary could not be generated (${e instanceof Error ? e.message : String(e)}). Open the result tables for the exact figures.`,
-          models: [planRes.model],
-        });
+      } catch {
+        // Keep the instant summary written by code
+        update(aId, { status: 'done', models: [planRes.model], summaryByCode: true });
       }
     } catch (e) {
       update(aId, { status: 'error', error: e instanceof Error ? e.message : String(e) });
@@ -448,7 +484,7 @@ function AssistantMessage({
     <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-3">
       {m.status === 'writing' && (
         <div className="flex items-center gap-2 text-xs text-slate-500">
-          <Loader2 className="w-4 h-4 animate-spin" /> Results calculated — writing the summary… <Elapsed since={m.startedAt} />
+          <Loader2 className="w-4 h-4 animate-spin" /> Summary below written by code from the results · AI write-up on its way… <Elapsed since={m.startedAt} />
         </div>
       )}
       {m.narration ? <RichText text={m.narration.answer} /> : m.text ? <RichText text={m.text} /> : null}
@@ -534,8 +570,8 @@ function AssistantMessage({
       {m.results && m.results.length > 0 && (
         <div className="space-y-1.5">
           <div className="text-[11px] font-semibold text-slate-500">How this was worked out (click to see the exact tables)</div>
-          {m.results.map((r) => (
-            <ResultBlock key={r.id} r={r} />
+          {m.results.map((r, i) => (
+            <ResultBlock key={r.id} r={r} defaultOpen={i === 0 && (r.op === 'vendor_summary' || r.op === 'uncertain_values' || r.op === 'source_lookup')} />
           ))}
         </div>
       )}
@@ -562,6 +598,9 @@ function AssistantMessage({
         ))}
       </div>
 
+      {m.summaryByCode && (
+        <div className="text-[10px] text-slate-500">Summary written by code (AI write-up unavailable or slow right now) — every figure comes straight from the calculation.</div>
+      )}
       {m.models && (
         <div className="text-[10px] text-slate-400">
           AI: {Array.from(new Set(m.models)).join(' → ')} · maths: deterministic code
